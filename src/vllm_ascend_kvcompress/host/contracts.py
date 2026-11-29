@@ -112,11 +112,12 @@ def common_compatibility_reasons(vllm_config: Any, runner: Any) -> tuple[str, ..
         if size != 1:
             reasons.append(f"{name} size must be one, got {size}")
     runner_type = type(runner)
-    if (
-        runner_type.__module__ != "vllm_ascend.worker.model_runner_v1"
-        or runner_type.__name__ != "NPUModelRunner"
-    ):
-        reasons.append("the standard v1 Ascend NPUModelRunner is required")
+    supported_runners = {
+        ("vllm_ascend.worker.model_runner_v1", "NPUModelRunner"),
+        ("vllm.v1.worker.gpu_model_runner", "GPUModelRunner"),
+    }
+    if (runner_type.__module__, runner_type.__name__) not in supported_runners:
+        reasons.append("a standard v1 NPUModelRunner or GPUModelRunner is required")
     if bool(getattr(runner, "use_sparse", False)):
         reasons.append("Ascend sparse attention is unsupported")
     if bool(getattr(runner, "use_compress", False)):

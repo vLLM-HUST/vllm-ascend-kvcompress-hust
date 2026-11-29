@@ -10,6 +10,7 @@ import torch
 import torch_npu  # noqa: F401
 
 from vllm_ascend_kvcompress.methods.triattention.cache import (
+    materialize_kv_disjoint,
     materialize_token_slots,
     token_slots,
 )
@@ -38,19 +39,28 @@ def main() -> None:
     block_size = 128
     torch.manual_seed(20260927)
     scores = torch.randn(args.tokens, device=device, dtype=torch.float32)
-    source_blocks = torch.arange(
-        (args.tokens + block_size - 1) // block_size,
+    source_block_count = (args.tokens + block_size - 1) // block_size
+    destination_block_count = args.budget // block_size
+    source_blocks = torch.arange(source_block_count, device=device, dtype=torch.int64)
+    # 目的页接在源页之后，和 provider 的私有目的块一样互不相交。
+    destination_blocks = torch.arange(
+        source_block_count,
+        source_block_count + destination_block_count,
         device=device,
         dtype=torch.int64,
     )
-    destination_blocks = source_blocks[: args.budget // block_size]
     destination_slots = token_slots(
         destination_blocks,
         torch.arange(args.budget, device=device, dtype=torch.int64),
         block_size,
     )
     cache = torch.randn(
-        len(source_blocks), block_size, 1, 256, device=device, dtype=torch.bfloat16
+        source_block_count + destination_block_count,
+        block_size,
+        1,
+        256,
+        device=device,
+        dtype=torch.bfloat16,
     )
     value_cache = torch.randn_like(cache)
     key_workspace = torch.empty(
@@ -102,6 +112,11 @@ def main() -> None:
             value_workspace,
         )
 
+    def move_disjoint() -> None:
+        assert materialize_kv_disjoint(
+            cache, value_cache, source_slots, destination_slots
+        )
+
     print(f"tokens={args.tokens} budget={args.budget}")
     print(f"reference_selection_ms={elapsed_ms(select_reference):.3f}")
     print(f"batched_selection_ms={elapsed_ms(select):.3f}")
@@ -109,8 +124,12 @@ def main() -> None:
         "slot_mapping_ms="
         f"{elapsed_ms(lambda: token_slots(source_blocks, keep, block_size)):.3f}"
     )
-    print(f"one_layer_kv_move_ms={elapsed_ms(move):.3f}")
-    print(f"ten_layer_kv_move_ms={elapsed_ms(lambda: [move() for _ in range(10)]):.3f}")
+    print(f"one_layer_workspace_ms={elapsed_ms(move):.3f}")
+    print(f"one_layer_disjoint_ms={elapsed_ms(move_disjoint):.3f}")
+    print(
+        "ten_layer_disjoint_ms="
+        f"{elapsed_ms(lambda: [move_disjoint() for _ in range(10)]):.3f}"
+    )
 
 
 if __name__ == "__main__":

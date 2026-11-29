@@ -88,6 +88,10 @@ def test_triattention_config_accepts_documented_values() -> None:
         ("position_policy", "unknown"),
         ("auto_calibrate", 1),
         ("calibration_max_length", 127),
+        ("profile_log_every", 0),
+        ("profile", 1),
+        ("profile_sink_dir", ""),
+        ("operator_backend", "cuda"),
     ],
 )
 def test_triattention_config_rejects_invalid_values(option: str, value: object) -> None:

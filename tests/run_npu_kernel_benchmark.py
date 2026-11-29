@@ -10,6 +10,7 @@ import torch_npu  # noqa: F401
 
 from vllm_ascend_kvcompress.methods.triattention.cache import (
     gather_paged_range,
+    materialize_kv_disjoint,
     materialize_selected_tokens,
     materialize_token_slots,
     token_slots,
@@ -46,7 +47,10 @@ def main() -> None:
     kv_heads = 8
     queries_per_kv = 5
     head_dim = 128
-    num_blocks = 32
+    source_block_count = (num_tokens + block_size - 1) // block_size
+    destination_block_count = budget // block_size
+    # 源页后面留出私有目的页，直接拷贝才对应服务端不相交的块表。
+    num_blocks = source_block_count + destination_block_count
 
     k_cache = torch.randn(
         num_blocks,
@@ -93,8 +97,23 @@ def main() -> None:
             v_workspace,
         )
 
+    private_slots = token_slots(
+        torch.arange(
+            source_block_count,
+            source_block_count + destination_block_count,
+            device=device,
+            dtype=torch.int64,
+        ),
+        torch.arange(budget, device=device, dtype=torch.int64),
+        block_size,
+    )
+
+    def disjoint_copy() -> None:
+        assert materialize_kv_disjoint(k_cache, v_cache, source_slots, private_slots)
+
     generic_copy_ms = elapsed_ms(generic_copy, 2, 10)
     kernel_copy_ms = elapsed_ms(kernel_copy, 2, 10)
+    disjoint_copy_ms = elapsed_ms(disjoint_copy, 2, 10)
 
     frequency_count = head_dim // 2
     q_shape = (kv_heads, queries_per_kv, frequency_count)
@@ -172,6 +191,8 @@ def main() -> None:
 
     phase_prepare()
 
+    legacy_output = torch.empty_like(output)
+
     def precomputed_score() -> None:
         score_paged_keys_mean_precomputed(
             k_cache,
@@ -186,10 +207,29 @@ def main() -> None:
             output,
             block_size,
             "half",
+            implementation="gqa",
+        )
+
+    def legacy_score() -> None:
+        score_paged_keys_mean_precomputed(
+            k_cache,
+            source,
+            q_real,
+            q_imag,
+            frequency_scale,
+            extra_coefficient,
+            layer_phase_cos[0],
+            layer_phase_sin[0],
+            num_tokens,
+            legacy_output,
+            block_size,
+            "half",
+            implementation="legacy",
         )
 
     phase_prepare_ms = elapsed_ms(phase_prepare, 5, 50)
     precomputed_score_ms = elapsed_ms(precomputed_score, 2, 10)
+    legacy_score_ms = elapsed_ms(legacy_score, 2, 10)
 
     head_mean = output.mean(dim=-1)
     head_variance = output.var(dim=-1, correction=0)
@@ -239,12 +279,14 @@ def main() -> None:
     kernel_shift_ms = elapsed_ms(kernel_shift, 5, 100)
 
     print(
-        f"copy generic={generic_copy_ms:.3f}ms kernel={kernel_copy_ms:.3f}ms "
-        f"speedup={generic_copy_ms / kernel_copy_ms:.2f}x"
+        f"copy generic={generic_copy_ms:.3f}ms workspace={kernel_copy_ms:.3f}ms "
+        f"disjoint={disjoint_copy_ms:.3f}ms "
+        f"disjoint_vs_workspace={kernel_copy_ms / disjoint_copy_ms:.2f}x"
     )
     print(
-        f"score generic={generic_score_ms:.3f}ms kernel={precomputed_score_ms:.3f}ms "
-        f"speedup={generic_score_ms / precomputed_score_ms:.2f}x"
+        f"score generic={generic_score_ms:.3f}ms gqa={precomputed_score_ms:.3f}ms "
+        f"legacy={legacy_score_ms:.3f}ms "
+        f"gqa_vs_legacy={legacy_score_ms / precomputed_score_ms:.2f}x"
     )
     print(
         f"score precomputed={precomputed_score_ms:.3f}ms "

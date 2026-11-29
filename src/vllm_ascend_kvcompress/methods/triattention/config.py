@@ -11,9 +11,20 @@ from typing import Any, Literal, cast
 from ...core.constants import KERNEL_CACHE_BLOCK_SIZE
 from ...core.validation import require_bool, require_choice, require_int
 
+
+def _optional_directory(options: Mapping[str, Any], name: str) -> str | None:
+    if name not in options or options[name] is None:
+        return None
+    value = options[name]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"method option {name!r} must be a non-empty string")
+    return value.strip()
+
+
 ScoreAggregation = Literal["mean", "max"]
 LayerAggregation = Literal["mean", "max"]
 PositionPolicy = Literal["global", "v3"]
+OperatorBackend = Literal["auto", "torch", "torch_npu", "triton"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +52,15 @@ class TriAttentionConfig:
     score_chunk_size: int = 512  # 分块评分时每块处理的 token 数。
     score_layer_stride: int = 8  # 评分层采样步长；所有缓存层仍搬运所选 KV。
     min_output_tokens_for_compression: int = 0  # 请求最大输出 token 数门槛；0 不限制。
+
+    # 以下诊断开关默认关闭。打开后每次压缩多几次设备同步，数值结果不变。
+    profile: bool = False  # 是否记录压缩阶段耗时。
+    profile_sync: bool = True  # 计时前同步设备；关闭时只反映主机入队时间。
+    profile_detail: bool = False  # 是否在日志中附加逐评分层耗时。
+    profile_log_every: int = 1  # 每多少次压缩打一行日志。
+    profile_sink_dir: str | None = None  # 追加写入的目录；None 只打日志。
+    # auto 按设备和依赖选择；torch / torch_npu / triton 用于对照实验。
+    operator_backend: OperatorBackend = "auto"
 
     @property
     def compression_threshold_tokens(self) -> int:
@@ -133,6 +153,20 @@ class TriAttentionConfig:
             min_output_tokens_for_compression=require_int(
                 method_config, "min_output_tokens_for_compression", 0
             ),
+            profile=require_bool(method_config, "profile", False),
+            profile_sync=require_bool(method_config, "profile_sync", True),
+            profile_detail=require_bool(method_config, "profile_detail", False),
+            profile_log_every=require_int(method_config, "profile_log_every", 1),
+            profile_sink_dir=_optional_directory(method_config, "profile_sink_dir"),
+            operator_backend=cast(
+                OperatorBackend,
+                require_choice(
+                    method_config,
+                    "operator_backend",
+                    "auto",
+                    {"auto", "torch", "torch_npu", "triton"},
+                ),
+            ),
         )
         config._validate()
         return config
@@ -170,6 +204,8 @@ class TriAttentionConfig:
             raise ValueError(
                 "method option 'min_output_tokens_for_compression' must be non-negative"
             )
+        if self.profile_log_every <= 0:
+            raise ValueError("method option 'profile_log_every' must be positive")
         if self.calibration_max_length < 128:
             raise ValueError(
                 "method option 'calibration_max_length' must be at least 128"

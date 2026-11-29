@@ -29,6 +29,10 @@ def score_post_rope_keys(
     round_start: int,
     offsets: torch.Tensor,
     aggregation: str,
+    frequency_scale: torch.Tensor | None = None,
+    extra_coefficient: torch.Tensor | None = None,
+    phase_cos: torch.Tensor | None = None,
+    phase_sin: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """对已应用 RoPE 的 key 评分，不将设备数据传回主机。
 
@@ -63,8 +67,44 @@ def score_post_rope_keys(
         if stats.q_pass_mean.shape[-1] != head_dim - rotary_dim:
             raise ValueError("q_pass_mean width does not match unrotated keys")
     return _score_post_rope_keys(
-        keys, stats, round_start=round_start, offsets=offsets, aggregation=aggregation
+        keys,
+        stats,
+        round_start=round_start,
+        offsets=offsets,
+        aggregation=aggregation,
+        frequency_scale=frequency_scale,
+        extra_coefficient=extra_coefficient,
+        phase_cos=phase_cos,
+        phase_sin=phase_sin,
     )
+
+
+def _contract_keys(
+    key_real: torch.Tensor,
+    key_imag: torch.Tensor,
+    real_coeff: torch.Tensor,
+    imag_coeff: torch.Tensor,
+) -> torch.Tensor:
+    """把每个 token 的 K 与全部 Query 系数做一次收缩，避免按 Query 头重复读 K。"""
+    return torch.einsum("tkf,kqf->kqt", key_real, real_coeff) + torch.einsum(
+        "tkf,kqf->kqt", key_imag, imag_coeff
+    )
+
+
+def _phase_coefficients(
+    cosine: torch.Tensor,
+    sine: torch.Tensor,
+    q_real: torch.Tensor,
+    q_imag: torch.Tensor,
+    frequency_scale: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    # product_real * cos - product_imag * sin
+    # = kr * (qr cos - qi sin) + ki * (qi cos + qr sin)，再乘 query 侧缩放。
+    cosine = cosine.view(1, 1, -1)
+    sine = sine.view(1, 1, -1)
+    real_coeff = frequency_scale * (q_real * cosine - q_imag * sine)
+    imag_coeff = frequency_scale * (q_imag * cosine + q_real * sine)
+    return real_coeff, imag_coeff
 
 
 def _score_post_rope_keys(
@@ -74,82 +114,74 @@ def _score_post_rope_keys(
     round_start: int,
     offsets: torch.Tensor,
     aggregation: str,
+    frequency_scale: torch.Tensor | None = None,
+    extra_coefficient: torch.Tensor | None = None,
+    phase_cos: torch.Tensor | None = None,
+    phase_sin: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """计算已验证的缓存和统计；运行时在绑定后按块调用，不重复校验形状。
+    """用收缩后的 Query 系数给已旋转 K 打分。
 
-    独立调用者使用上方公开入口；method 的配置、统计与缓存分别由
-    配置解析、兼容性检查和 provider 绑定边界验证。
+    K 只升到 FP32 一次。mean 把未来 offset 收成每个频率一个系数；
+    max 仍按 offset 取最大，但每个 offset 只读一遍 K。
     """
     token_count, kv_heads, head_dim = keys.shape
     rotary_dim = head_dim if stats.rotary_dim is None else stats.rotary_dim
     freq_count = rotary_dim // 2
-
-    # 参考公式入口：把 K 分成复数实/虚部，和离线未施加 RoPE 的 Q 均值相乘。
-    # K 中已经含历史位置相位，因此只需用 future semantic position 旋转 Q；
-    # 重排 cache 的物理下标不改变 K 的相位，不能用压缩后位置重新编码。
-    keys_fp32 = keys.to(dtype=torch.float32).permute(1, 0, 2)
-    rotated_keys = keys_fp32[..., :rotary_dim]
+    keys_fp32 = keys.to(dtype=torch.float32)
+    rotated = keys_fp32[..., :rotary_dim]
     if stats.rope_style == "interleaved":
-        key_real = rotated_keys[..., 0::2]
-        key_imag = rotated_keys[..., 1::2]
+        key_real = rotated[..., 0::2]
+        key_imag = rotated[..., 1::2]
     else:
-        key_real = rotated_keys[..., :freq_count]
-        key_imag = rotated_keys[..., freq_count:rotary_dim]
+        key_real = rotated[..., :freq_count]
+        key_imag = rotated[..., freq_count:rotary_dim]
+    q_real = stats.q_mean_real
+    q_imag = stats.q_mean_imag
+    if frequency_scale is None:
+        frequency_scale = torch.sqrt(stats.freq_scale_sq)
+    if extra_coefficient is None:
+        q_mean_abs = torch.sqrt(q_real.square() + q_imag.square() + 1e-8)
+        extra_coefficient = stats.q_abs_mean - q_mean_abs
 
-    q_real = stats.q_mean_real.unsqueeze(2)
-    q_imag = stats.q_mean_imag.unsqueeze(2)
-    key_real = key_real.unsqueeze(1)
-    key_imag = key_imag.unsqueeze(1)
-    # 计算 Q 均值与已旋转 K 的复数乘积，随后施加未来 Query 的相位。
-    # 先保留频率轴，再对频率求和，得到每个 Query 头对每个 token 的评分。
-    product_real = q_real * key_real + q_imag * key_imag
-    product_imag = q_imag * key_real - q_real * key_imag
-    # 缓存 key 已包含一次 RoPE 注意力缩放因子，
-    # 因此这里只补上 query 侧对应的因子。
-    # TriAttention 的未旋转 key 路径则乘以该因子的平方。
-    frequency_scale = torch.sqrt(stats.freq_scale_sq).unsqueeze(2)
-
-    phases = (offsets.unsqueeze(1) + float(round_start)) * stats.omega.unsqueeze(0)
-    # 未来位置采样仅为 1,2,4,...；mean 可先平均 sin/cos 后再求点积。
-    # max 必须逐 offset 计算候选后取最大，不能用 mean 的预计算替代。
     if aggregation == "mean":
-        cosine = torch.cos(phases).mean(dim=0).view(1, 1, 1, freq_count)
-        sine = torch.sin(phases).mean(dim=0).view(1, 1, 1, freq_count)
-        scores = (frequency_scale * (product_real * cosine - product_imag * sine)).sum(
-            dim=-1
+        if phase_cos is None or phase_sin is None:
+            phases = (
+                offsets.unsqueeze(1) + float(round_start)
+            ) * stats.omega.unsqueeze(0)
+            phase_cos = torch.cos(phases).mean(dim=0)
+            phase_sin = torch.sin(phases).mean(dim=0)
+        real_coeff, imag_coeff = _phase_coefficients(
+            phase_cos, phase_sin, q_real, q_imag, frequency_scale
         )
+        scores = _contract_keys(key_real, key_imag, real_coeff, imag_coeff)
     else:
         scores = torch.full(
-            (kv_heads, stats.q_mean_real.shape[1], token_count),
+            (kv_heads, q_real.shape[1], token_count),
             float("-inf"),
             dtype=torch.float32,
             device=keys.device,
         )
+        phases = (offsets.unsqueeze(1) + float(round_start)) * stats.omega.unsqueeze(0)
         for phase in phases.unbind(0):
-            cosine = torch.cos(phase).view(1, 1, 1, freq_count)
-            sine = torch.sin(phase).view(1, 1, 1, freq_count)
-            candidate = (
-                frequency_scale * (product_real * cosine - product_imag * sine)
-            ).sum(dim=-1)
-            scores = torch.maximum(scores, candidate)
+            real_coeff, imag_coeff = _phase_coefficients(
+                torch.cos(phase),
+                torch.sin(phase),
+                q_real,
+                q_imag,
+                frequency_scale,
+            )
+            scores = torch.maximum(
+                scores, _contract_keys(key_real, key_imag, real_coeff, imag_coeff)
+            )
 
-    # 幅度项补偿 |E[Q]| 与 E[|Q|] 的差异，不随 future position 改变。
-    # 它与上面的相位项相加；partial RoPE 还需下面未旋转子空间的普通 Q·K。
     key_abs = torch.sqrt(key_real.square() + key_imag.square())
-    q_mean_abs = torch.sqrt(
-        stats.q_mean_real.square() + stats.q_mean_imag.square() + 1e-8
+    scores = scores + torch.einsum(
+        "tkf,kqf->kqt", key_abs, extra_coefficient * frequency_scale
     )
-    extra_coefficient = (stats.q_abs_mean - q_mean_abs).unsqueeze(2)
-    extra = (key_abs * extra_coefficient * frequency_scale).sum(dim=-1)
-    scores = scores + extra
-
-    # Qwen3.5 等部分 RoPE 模型的大多数 key 维度不参与旋转。
-    # 这些维度经校准后的直接 Q·K 贡献与位置无关，也必须计入；
-    # 否则仅依靠相位的评分会忽略每个 key 的 75% 维度。
     if rotary_dim < head_dim:
-        key_pass = keys_fp32[..., rotary_dim:].unsqueeze(1)
-        content_score = (stats.q_pass_mean.unsqueeze(2) * key_pass).sum(dim=-1)
-        scores = scores + content_score
+        scores = scores + torch.einsum(
+            "tkd,kqd->kqt", keys_fp32[..., rotary_dim:], stats.q_pass_mean
+        )
     return scores
 
 

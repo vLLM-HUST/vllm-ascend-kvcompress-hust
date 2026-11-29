@@ -75,7 +75,9 @@ def main() -> None:
     reference = torch.empty(
         kv_heads, queries_per_kv, num_tokens, dtype=torch.float32, device=device
     )
-    fused = torch.empty_like(reference)
+    legacy = torch.empty_like(reference)
+    gqa = torch.empty_like(reference)
+    logical_mib = num_tokens * kv_heads * head_dim * cache.element_size() / (1024**2)
 
     def generic() -> None:
         for start in range(0, num_tokens, 8192):
@@ -93,7 +95,7 @@ def main() -> None:
                 )
             )
 
-    def kernel() -> None:
+    def kernel(implementation: str, output: torch.Tensor) -> None:
         assert score_paged_keys_mean_precomputed(
             cache,
             source_blocks,
@@ -104,20 +106,26 @@ def main() -> None:
             phase_cos,
             phase_sin,
             num_tokens,
-            fused,
+            output,
             block_size,
             "half",
             q_pass_mean=q_pass,
             rotary_dim=rotary_dim,
+            implementation=implementation,
         )
 
     generic_ms = elapsed_ms(generic)
-    kernel_ms = elapsed_ms(kernel)
-    torch.testing.assert_close(fused.cpu(), reference.cpu(), atol=0.02, rtol=0.002)
+    legacy_ms = elapsed_ms(lambda: kernel("legacy", legacy))
+    gqa_ms = elapsed_ms(lambda: kernel("gqa", gqa))
+    torch.testing.assert_close(legacy.cpu(), reference.cpu(), atol=0.02, rtol=0.002)
+    torch.testing.assert_close(gqa.cpu(), reference.cpu(), atol=0.02, rtol=0.002)
+    torch.testing.assert_close(gqa.cpu(), legacy.cpu(), atol=0.02, rtol=0.002)
     print(
         f"Qwen3.5-shaped partial-RoPE scorer, {num_tokens} tokens: "
-        f"fallback={generic_ms:.2f} ms, fused={kernel_ms:.2f} ms, "
-        f"speedup={generic_ms / kernel_ms:.2f}x"
+        f"fallback={generic_ms:.2f} ms, legacy={legacy_ms:.2f} ms, "
+        f"gqa={gqa_ms:.2f} ms, gqa_vs_legacy={legacy_ms / gqa_ms:.2f}x, "
+        f"logical_k={logical_mib:.2f} MiB, "
+        f"legacy_k_read={logical_mib * queries_per_kv:.2f} MiB"
     )
 
 

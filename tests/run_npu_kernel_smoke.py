@@ -8,6 +8,7 @@ import torch_npu  # noqa: F401
 
 from vllm_ascend_kvcompress.methods.triattention.cache import (
     gather_paged_range,
+    materialize_kv_disjoint,
     materialize_token_slots,
     token_slots,
 )
@@ -61,6 +62,9 @@ def main() -> None:
     ).clone()
     k_workspace = torch.empty_like(expected_k)
     v_workspace = torch.empty_like(expected_v)
+    # 工作区路径会改写源页，直接拷贝必须在改写前的副本上检查。
+    disjoint_k = k_cache.clone()
+    disjoint_v = v_cache.clone()
     source_slots = token_slots(source, keep, block_size)
     destination_slots = token_slots(
         destination,
@@ -78,6 +82,18 @@ def main() -> None:
     torch.npu.synchronize()
     torch.testing.assert_close(k_cache[2].cpu(), expected_k.cpu())
     torch.testing.assert_close(v_cache[2].cpu(), expected_v.cpu())
+
+    # 块 1 不在源页表中，用来检查服务路径的直接拷贝，而不是经工作区的重叠安全路径。
+    private_slots = token_slots(
+        torch.tensor([1], device=device, dtype=torch.int64),
+        torch.arange(block_size, device=device, dtype=torch.int64),
+        block_size,
+    )
+    assert materialize_kv_disjoint(disjoint_k, disjoint_v, source_slots, private_slots)
+    torch.npu.synchronize()
+    torch.testing.assert_close(disjoint_k[1].cpu(), expected_k.cpu())
+    torch.testing.assert_close(disjoint_v[1].cpu(), expected_v.cpu())
+    torch.testing.assert_close(k_cache[2].cpu(), expected_k.cpu())
 
     score_cache = (
         torch.linspace(-1.0, 1.0, 3 * block_size * 2 * 8, dtype=torch.float32)
@@ -145,10 +161,30 @@ def main() -> None:
         precomputed_output,
         block_size,
         "half",
+        implementation="legacy",
+    )
+    gqa_output = torch.empty_like(precomputed_output)
+    assert score_paged_keys_mean_precomputed(
+        score_cache,
+        score_source,
+        q_real,
+        q_imag,
+        frequency_scale,
+        extra_coefficient,
+        phase_cos[1],
+        phase_sin[1],
+        256,
+        gqa_output,
+        block_size,
+        "half",
+        implementation="gqa",
     )
     torch.npu.synchronize()
     torch.testing.assert_close(
         precomputed_output.cpu(), expected_scores.cpu(), rtol=2e-3, atol=2e-3
+    )
+    torch.testing.assert_close(
+        gqa_output.cpu(), expected_scores.cpu(), rtol=2e-3, atol=2e-3
     )
 
     # Qwen3.5 仅旋转每个 key 的前一部分，
@@ -192,6 +228,7 @@ def main() -> None:
         "half",
         q_pass_mean=q_pass_mean,
         rotary_dim=4,
+        implementation="gqa",
     )
     torch.npu.synchronize()
     torch.testing.assert_close(

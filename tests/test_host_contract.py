@@ -46,6 +46,10 @@ def test_worker_compatibility_admits_apc_and_qualified_mtp2(
 
     assert common_compatibility_reasons(config, runner_cls()) == ()
 
+    gpu_cls = type("GPUModelRunner", (), {})
+    gpu_cls.__module__ = "vllm.v1.worker.gpu_model_runner"
+    assert common_compatibility_reasons(config, gpu_cls()) == ()
+
     config.model_config.is_hybrid = True
     config.model_config.hf_text_config.model_type = "qwen3_5_moe_text"
     config.cache_config.mamba_cache_mode = "align"

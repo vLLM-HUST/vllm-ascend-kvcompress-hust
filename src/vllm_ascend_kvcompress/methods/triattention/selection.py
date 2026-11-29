@@ -77,7 +77,7 @@ def _select_v3_batched(
     recent: int,
     segments: int,
 ) -> torch.Tensor | None:
-    """在 Ascend 上通过一次批量 top-k 处理等宽片段。
+    """在 NPU 或 CUDA 上通过一次批量 top-k 处理等宽片段。
 
     宽度不同或配额为零的场景仍走下方原有路径。此快速路径保持相同
     的整数配额边界，并返回有序输出。
@@ -182,9 +182,9 @@ def _select_keep_indices(
         selected = torch.topk(ranked, k=budget, largest=True, sorted=False).indices
         return torch.sort(selected).values.contiguous()
 
-    # NPU 批量路径仅优化配额和 top-k 的执行；不满足形状条件则回落下面逐段实现。
+    # 加速器上的批量路径只减少配额和 top-k 的启动次数；形状不满足时走逐段实现。
     # 分数相同的候选仍遵循底层 top-k 的 tie 行为，不能据“配额相同”推断索引逐项相同。
-    if scores.device.type == "npu":
+    if scores.device.type in {"npu", "cuda"}:
         batched = _select_v3_batched(
             scores,
             budget=budget,

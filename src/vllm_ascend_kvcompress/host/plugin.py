@@ -23,6 +23,10 @@ from .model_config import model_shape_from_config
 
 _PATCH_MARKER = "_ascend_kvcompress_patch_v4"
 _RUNNER_MODULE = "vllm_ascend.worker.model_runner_v1"
+_RUNNER_TARGETS = {
+    "vllm_ascend.worker.model_runner_v1": "NPUModelRunner",
+    "vllm.v1.worker.gpu_model_runner": "GPUModelRunner",
+}
 _runner_patch_finder: _RunnerPatchFinder | None = None
 _TRITON_GLUON_MODULES = (
     "triton.experimental",
@@ -54,7 +58,7 @@ def register() -> None:
         selection.provider_name,
         selection.method,
     )
-    _prepare_current_triton_runtime()
+    _prepare_operator_runtime(selection)
     _configure_message_queue_defaults()
     from .compat import install_mamba_prefill_end_compat
 
@@ -73,9 +77,15 @@ def register() -> None:
 # runner 延迟导入链：Finder 定位模块 → Loader 执行原 loader → 安装 runner hooks。
 # 这样 API/scheduler 进程注册插件时不必提前加载 NPU worker 的完整依赖。
 class _RunnerPatchLoader(Loader):
-    def __init__(self, wrapped: Loader, selection: Any) -> None:
+    def __init__(
+        self,
+        wrapped: Loader,
+        selection: Any,
+        runner_name: str = "NPUModelRunner",
+    ) -> None:
         self.wrapped = wrapped
         self.selection = selection
+        self.runner_name = runner_name
 
     def create_module(self, spec: ModuleSpec) -> ModuleType | None:
         create = getattr(self.wrapped, "create_module", None)
@@ -86,11 +96,11 @@ class _RunnerPatchLoader(Loader):
 
         install_removed_routed_experts_types()
         self.wrapped.exec_module(module)
-        _install_runner_hooks(module.NPUModelRunner, self.selection)
+        _install_runner_hooks(getattr(module, self.runner_name), self.selection)
 
 
 class _RunnerPatchFinder(MetaPathFinder):
-    """仅包装 Ascend runner 加载器，避免在 API 进程中导入 runner。"""
+    """包装 NPU 与 GPU runner 的加载器，避免在 API 进程中提前导入它们。"""
 
     def __init__(self, selection: Any) -> None:
         self.selection = selection
@@ -102,21 +112,22 @@ class _RunnerPatchFinder(MetaPathFinder):
         target: ModuleType | None = None,
     ) -> ModuleSpec | None:
         del target
-        if fullname != _RUNNER_MODULE:
+        runner_name = _RUNNER_TARGETS.get(fullname)
+        if runner_name is None:
             return None
         spec = PathFinder.find_spec(fullname, path)
         if spec is None or spec.loader is None:
             return spec
-        spec.loader = _RunnerPatchLoader(spec.loader, self.selection)
+        spec.loader = _RunnerPatchLoader(spec.loader, self.selection, runner_name)
         return spec
 
 
 def _install_lazy_runner_hook(selection: Any) -> None:
     global _runner_patch_finder
-    loaded = sys.modules.get(_RUNNER_MODULE)
-    if loaded is not None and hasattr(loaded, "NPUModelRunner"):
-        _install_runner_hooks(loaded.NPUModelRunner, selection)
-        return
+    for module_name, runner_name in _RUNNER_TARGETS.items():
+        loaded = sys.modules.get(module_name)
+        if loaded is not None and hasattr(loaded, runner_name):
+            _install_runner_hooks(getattr(loaded, runner_name), selection)
     if _runner_patch_finder is None:
         _runner_patch_finder = _RunnerPatchFinder(selection)
         sys.meta_path.insert(0, _runner_patch_finder)
@@ -332,6 +343,30 @@ def _install_gdn_metadata_hook() -> None:
 
     AscendGDNAttentionMetadataBuilder.build = build
     setattr(AscendGDNAttentionMetadataBuilder, marker, True)
+
+
+def _prepare_operator_runtime(selection: Any) -> None:
+    """只有请求 Triton 且装了 triton-ascend 时才预加载 Gluon。失败则改走 torch。"""
+    from ..methods.triattention.platform import (
+        OPERATORS,
+        dependency_flags,
+        prepare_triton_ascend_runtime,
+        requested_operator,
+    )
+
+    configured = "auto"
+    method_config = getattr(selection, "method_config", None)
+    if isinstance(method_config, dict):
+        raw = method_config.get("operator_backend", "auto")
+        if isinstance(raw, str) and raw in OPERATORS:
+            configured = raw
+    requested = requested_operator(configured)
+    if requested not in {"auto", "triton"}:
+        return
+    _, _, _, triton_ascend = dependency_flags()
+    if not triton_ascend:
+        return
+    prepare_triton_ascend_runtime(_prepare_current_triton_runtime)
 
 
 def _prepare_current_triton_runtime() -> None:

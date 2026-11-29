@@ -16,13 +16,21 @@ from ..base import (
     LayerCache,
     ModelShape,
 )
-from .cache import _gather_paged_range, materialize_token_slots, token_slots
+from .cache import (
+    _gather_paged_range,
+    materialize_kv_disjoint,
+    materialize_token_slots,
+    token_slots,
+)
 from .config import TriAttentionConfig
 from .kernels import (
     aggregate_normalized_scores,
+    copy_kv_slots_disjoint,
     prepare_mean_phase_coefficients,
     score_paged_keys_mean_precomputed,
 )
+from .platform import detect_platform, resolve_operator
+from .profile import CompressProfiler
 from .scoring import (
     _score_post_rope_keys,
     build_geometric_offsets,
@@ -31,10 +39,22 @@ from .scoring import (
 from .selection import _select_keep_indices
 from .stats import CalibrationStats, DeviceLayerCalibrationStats
 
+# 一次 gather 的 K 超过这个上限时按块评分，避免 FP32 中间张量占满显存。
+_TORCH_GATHER_BUDGET_BYTES = 64 * 1024 * 1024
+
 
 def _queries_per_kv_head(model_shape: ModelShape) -> int:
     # 宿主模型配置转换时已验证头数为正且满足 GQA 整除关系。
     return model_shape.num_attention_heads // model_shape.num_kv_heads
+
+
+def packed_score_view(workspace: torch.Tensor, num_tokens: int) -> torch.Tensor:
+    """把评分工作区前缀收成紧凑的 [kv, query, tokens]，供归一化连续读取。"""
+    kv_heads, queries, capacity = workspace.shape
+    if num_tokens < 0 or num_tokens > capacity:
+        raise ValueError("score token count exceeds the workspace")
+    needed = kv_heads * queries * num_tokens
+    return workspace.reshape(-1)[:needed].view(kv_heads, queries, num_tokens)
 
 
 @dataclass(frozen=True)
@@ -66,6 +86,11 @@ class TriAttentionMethod(KVCompressionMethod):
         self.model_shape = model_shape
         # 从文件加载的 CPU 校准统计，绑定时再生成本地设备数据。
         self.calibration = CalibrationStats.load(self.config.stats_path)
+        self.profiler = CompressProfiler.disabled()
+        self.operator_backend = "torch"
+        self.platform = None
+        self.queries_per_kv = _queries_per_kv_head(model_shape)
+        self.scoring_layers: tuple[TriAttentionLayerCache, ...] = ()
 
         # 评分 cache 仅含已校准的 target full-attention 层；
         # materialization_caches 还可含实验 MTP2 辅助层，该层不评分，
@@ -202,8 +227,14 @@ class TriAttentionMethod(KVCompressionMethod):
             )
         self.layer_caches = tuple(bound)
         self.materialization_caches = layer_caches
+        self.profiler = CompressProfiler.from_config(self.config, runner.device)
+        self.platform = detect_platform(runner.device)
+        self.operator_backend, _operator_note = resolve_operator(
+            self.config.operator_backend, self.platform
+        )
         # 按配置步长抽取的评分层，搬运仍覆盖全部缓存层。
         scoring_layers = self.layer_caches[:: self.config.score_layer_stride]
+        self.scoring_layers = scoring_layers
         # 以下系数沿评分层堆叠，形状为 [评分层数,旋转频率数]，便于一次准备本轮相位。
         self.scoring_omega = torch.stack(
             [layer.stats.omega for layer in scoring_layers]
@@ -240,8 +271,9 @@ class TriAttentionMethod(KVCompressionMethod):
         # 则在 TP=2 时会错误地将工作区宽度翻倍。
 
         # 每个 KV 头对应的 Query 头数，即 GQA 组宽。
-        queries_per_kv = _queries_per_kv_head(self.model_shape)
-        # 评分原始矩阵 [本地 KV 头,GQA Query 头组,最大上下文] 使用 FP32。
+        queries_per_kv = self.queries_per_kv
+        # 评分矩阵按 [本地 KV 头, GQA 组, 最大上下文] 分配。
+        # 每轮只把前缀收成紧凑的 [头, 头, 当前长度]，避免在最大长度的步长上归约。
         # aggregate 保存每 token 的最终分数；TP 额外保留 [抽样层,token]，
         # 合成一次通信。
         # K/V 搬运 workspace 只需 budget 容量，所有层顺序复用，避免逐层常驻副本。
@@ -278,37 +310,145 @@ class TriAttentionMethod(KVCompressionMethod):
         # physical_num_tokens 决定要评分的 cache 范围；
         # semantic_num_tokens 决定未来 Q 的绝对相位。
         # 压缩后第 j 个位置存的是 keep_indices[j] 的原 K/V，不重新施加 RoPE。
-
-        # 本轮保留的源逻辑 token 索引，升序排列，所有搬运层共享。
-        keep_indices = self._select_keep_indices(
-            request.source_block_ids_device,
-            request.physical_num_tokens,
-            request.semantic_num_tokens,
-        )
-        # 实际内核页的 token 容量，用于逻辑位置到槽位的换算。
-        cache_block_size = getattr(self, "cache_block_size", KERNEL_CACHE_BLOCK_SIZE)
-        # 选中 token 在源缓存中的展平物理槽位。
-        source_slots = token_slots(
-            request.source_block_ids_device, keep_indices, cache_block_size
-        )
-        # 密集目标位置在私有目标缓存中的展平物理槽位。
-        destination_slots = token_slots(
-            request.destination_block_ids_device,
-            self.dense_indices,
-            cache_block_size,
-        )
-        # 先从源块 gather 到复用 workspace，再写密集目的 slots。
-        # 只写 cache 内容；切换块表、确认事务和回收源块不在算法层执行。
-        for layer in self.materialization_caches:
-            materialize_token_slots(
-                layer.k_cache,
-                layer.v_cache,
-                source_slots,
-                destination_slots,
-                self.k_workspace,
-                self.v_workspace,
+        self.profiler.begin(request)
+        try:
+            keep_indices = self._select_keep_indices(
+                request.source_block_ids_device,
+                request.physical_num_tokens,
+                request.semantic_num_tokens,
             )
-        return CompressionResult(physical_num_tokens=self.config.kv_budget)
+            cache_block_size = getattr(
+                self, "cache_block_size", KERNEL_CACHE_BLOCK_SIZE
+            )
+            source_slots = token_slots(
+                request.source_block_ids_device, keep_indices, cache_block_size
+            )
+            destination_slots = token_slots(
+                request.destination_block_ids_device,
+                self.dense_indices,
+                cache_block_size,
+            )
+            # provider 保证目的块与源块不相交，因此可以直接拷贝。
+            # 直接路径失败时仍经工作区，覆盖 CPU 和带 padding 的重叠安全回退。
+            self.profiler.lap("materialize")
+            disjoint_layers = 0
+            use_triton = self.operator_backend == "triton"
+            for layer in self.materialization_caches:
+                if use_triton and materialize_kv_disjoint(
+                    layer.k_cache,
+                    layer.v_cache,
+                    source_slots,
+                    destination_slots,
+                ):
+                    disjoint_layers += 1
+                    continue
+                materialize_token_slots(
+                    layer.k_cache,
+                    layer.v_cache,
+                    source_slots,
+                    destination_slots,
+                    self.k_workspace,
+                    self.v_workspace,
+                )
+            moved = len(self.materialization_caches)
+            if not use_triton:
+                materialize = self.operator_backend
+            elif disjoint_layers == moved:
+                materialize = "disjoint"
+            elif disjoint_layers == 0:
+                materialize = copy_kv_slots_disjoint.last_kernel
+            else:
+                materialize = "mixed"
+            sample = self.layer_caches[0].k_cache
+            queries = self.queries_per_kv
+            scoring_layers = len(self.scoring_layers)
+            logical_bytes = (
+                scoring_layers
+                * request.physical_num_tokens
+                * int(sample.shape[2])
+                * int(sample.shape[3])
+                * sample.element_size()
+            )
+            move_bytes = (
+                moved
+                * self.config.kv_budget
+                * int(sample.shape[2])
+                * int(sample.shape[3])
+                * sample.element_size()
+                * 2
+                * 2
+            )
+            kernel_name = str(self.profiler.fields.get("score_kernel", "gqa"))
+            read_bytes = (
+                logical_bytes * queries if kernel_name == "legacy" else logical_bytes
+            )
+            platform_name = "" if self.platform is None else self.platform.device_type
+            self.profiler.annotate(
+                budget=self.config.kv_budget,
+                scoring_layers=scoring_layers,
+                moved_layers=moved,
+                queries_per_kv=queries,
+                platform=platform_name,
+                operator=self.operator_backend,
+                materialize=materialize,
+                k_read_mib=read_bytes / (1024 * 1024),
+                legacy_k_read_mib=logical_bytes * queries / (1024 * 1024),
+                move_mib=move_bytes / (1024 * 1024),
+            )
+            return CompressionResult(physical_num_tokens=self.config.kv_budget)
+        finally:
+            self.profiler.finish()
+
+    def _torch_operator_name(self, cache: torch.Tensor) -> str:
+        if self.operator_backend in {"torch", "torch_npu"}:
+            return self.operator_backend
+        if cache.device.type == "npu":
+            return "torch_npu"
+        return "torch"
+
+    def _score_layer_torch(
+        self,
+        layer: TriAttentionLayerCache,
+        layer_index: int,
+        source_block_ids: torch.Tensor,
+        physical_num_tokens: int,
+        round_start: int,
+        cache_block_size: int,
+        raw_scores: torch.Tensor,
+        phases_prepared: bool,
+    ) -> None:
+        """用收缩后的 PyTorch 公式给一层打分。K 在预算内只 gather 一次。"""
+        width = (
+            int(layer.k_cache.shape[2])
+            * int(layer.k_cache.shape[3])
+            * layer.k_cache.element_size()
+        )
+        step = self.config.score_chunk_size
+        if width > 0:
+            step = max(step, _TORCH_GATHER_BUDGET_BYTES // width)
+        phase_cos = self.phase_cos_workspace[layer_index] if phases_prepared else None
+        phase_sin = self.phase_sin_workspace[layer_index] if phases_prepared else None
+        for start in range(0, physical_num_tokens, step):
+            count = min(step, physical_num_tokens - start)
+            keys = _gather_paged_range(
+                layer.k_cache,
+                source_block_ids,
+                start=start,
+                count=count,
+                block_size=cache_block_size,
+            )
+            chunk_scores = _score_post_rope_keys(
+                keys,
+                layer.stats,
+                round_start=round_start,
+                offsets=self.offsets,
+                aggregation=self.config.score_aggregation,
+                frequency_scale=layer.frequency_scale,
+                extra_coefficient=layer.extra_coefficient,
+                phase_cos=phase_cos,
+                phase_sin=phase_sin,
+            )
+            raw_scores[:, :, start : start + count].copy_(chunk_scores)
 
     def _select_keep_indices(
         self,
@@ -344,7 +484,9 @@ class TriAttentionMethod(KVCompressionMethod):
         # 因此均匀采样已校准层进行评分，
         # 但仍为每个缓存层写入所选 KV token。
         # 本轮实际评分的层子集，保留绑定顺序。
-        scoring_layers = self.layer_caches[:: self.config.score_layer_stride]
+        scoring_layers = (
+            self.scoring_layers or self.layer_caches[:: self.config.score_layer_stride]
+        )
         # 实际参与评分的层数，也是层均值聚合的除数。
         layer_count = len(scoring_layers)
         # TP 先保存每层的本地头聚合结果，组成 [评分层数,当前物理长度]。
@@ -363,11 +505,15 @@ class TriAttentionMethod(KVCompressionMethod):
             getattr(self, "phase_cos_workspace", None),
             getattr(self, "phase_sin_workspace", None),
         )
-        # mean 模式可用三角加法公式合并未来 offset 均值与 round_start 相位。
-        # NPU 上批量预计算所有评分层的系数；CPU 返回 False 后走可对照的 PyTorch 公式。
-        # 是否已成功生成本轮相位系数，决定能否使用分页评分内核。
-        phases_prepared = all(value is not None for value in phase_inputs) and (
-            prepare_mean_phase_coefficients(
+        # mean 且选择 triton 时，一次预计算所有评分层的相位。
+        # torch / torch_npu 在评分函数里用同一组 offset 均值，不启动该核。
+        self.profiler.lap("phase")
+        use_triton = self.operator_backend == "triton"
+        phases_prepared = (
+            use_triton
+            and self.config.score_aggregation == "mean"
+            and all(value is not None for value in phase_inputs)
+            and prepare_mean_phase_coefficients(
                 self.scoring_omega,
                 self.scoring_offset_cos,
                 self.scoring_offset_sin,
@@ -376,19 +522,17 @@ class TriAttentionMethod(KVCompressionMethod):
                 self.phase_sin_workspace,
             )
         )
-        # 每层先得到所有本地 Query 头的原始分数，再沿完整 token 维标准化。
-        # 只抽样评分层；最终得到的一组 keep_indices 仍用于所有搬运层。
+        # 紧凑视图与工作区共享存储，token 维连续，避免按最大长度步长归约。
+        raw_scores = packed_score_view(self.score_workspace, physical_num_tokens)
+        score_kinds: list[str] = []
         for layer_index, layer in enumerate(scoring_layers):
-            # 当前层复用的原始评分缓冲区。
-            score_workspace = self.score_workspace
-            # 当前层分页评分内核需要的缩放、补偿和偏移相位系数。
             kernel_inputs = (
                 layer.frequency_scale,
                 layer.extra_coefficient,
                 layer.offset_cos_mean,
                 layer.offset_sin_mean,
             )
-            if (
+            can_use_kernel = (
                 self.config.score_aggregation == "mean"
                 and phases_prepared
                 and all(value is not None for value in kernel_inputs)
@@ -398,10 +542,10 @@ class TriAttentionMethod(KVCompressionMethod):
                     == layer.k_cache.shape[-1]
                     or getattr(layer.stats, "q_pass_mean", None) is not None
                 )
-            ):
-                # 截取当前物理长度的原始分数视图：[本地 KV 头, GQA 组宽, token]。
-                raw_scores = score_workspace[:, :, :physical_num_tokens]
-                # 本层是否已由分页评分内核写出原始分数。
+            )
+            self.profiler.lap("score")
+            used_kernel = False
+            if use_triton and can_use_kernel:
                 used_kernel = score_paged_keys_mean_precomputed(
                     layer.k_cache,
                     source_block_ids,
@@ -418,22 +562,36 @@ class TriAttentionMethod(KVCompressionMethod):
                     q_pass_mean=getattr(layer.stats, "q_pass_mean", None),
                     rotary_dim=getattr(layer.stats, "rotary_dim", None),
                 )
-            else:
-                used_kernel = False
-            # 两条路径均输出 [本地 KV 头,GQA Query 组,物理 token] 的原始分数。
-            # 标准化沿完整 token 维进行，不能在 score_chunk_size 的小块内各自标准化。
             if used_kernel:
-                # 各 Query 头沿完整 token 维的分数方差和均值。
-                head_variance, head_mean = torch.var_mean(
-                    raw_scores, dim=-1, correction=0
+                score_kinds.append(score_paged_keys_mean_precomputed.last_kernel)
+            else:
+                score_kinds.append(self._torch_operator_name(layer.k_cache))
+                self._score_layer_torch(
+                    layer,
+                    layer_index,
+                    source_block_ids,
+                    physical_num_tokens,
+                    round_start,
+                    cache_block_size,
+                    raw_scores,
+                    phases_prepared,
                 )
-                # 当前层的聚合写入位置：TP 独立行或非 TP 最终分数向量。
-                layer_output = (
-                    parallel_scores[layer_index]
-                    if parallel_scores is not None
-                    else aggregated_scores
+            score_before = self.profiler.elapsed.get("score", 0.0)
+            self.profiler.lap("reduce")
+            if self.profiler.detail:
+                self.profiler.layer_ms.append(
+                    (self.profiler.elapsed.get("score", 0.0) - score_before) * 1000.0
                 )
-                if not aggregate_normalized_scores(
+            # 标准化沿完整 token 维进行，不能在 score_chunk_size 的小块内各自标准化。
+            head_variance, head_mean = torch.var_mean(raw_scores, dim=-1, correction=0)
+            layer_output = (
+                parallel_scores[layer_index]
+                if parallel_scores is not None
+                else aggregated_scores
+            )
+            if not (
+                use_triton
+                and aggregate_normalized_scores(
                     raw_scores,
                     head_mean,
                     head_variance,
@@ -441,54 +599,7 @@ class TriAttentionMethod(KVCompressionMethod):
                     physical_num_tokens,
                     layer_aggregation=self.config.layer_aggregation,
                     first_layer=parallel_scores is not None or layer_index == 0,
-                ):
-                    self._aggregate_torch(
-                        raw_scores,
-                        head_mean,
-                        head_variance,
-                        layer_output,
-                        layer_index,
-                        defer_tp_reduce=parallel_scores is not None,
-                    )
-                continue
-            raw_scores = score_workspace[:, :, :physical_num_tokens]
-            # 通用回退先按页 gather，再用 scoring.py 计算；
-            # 支持 mean/max 与 partial RoPE。
-            # chunk 只控制中间张量峰值，不改变最终每头统计覆盖的上下文范围。
-            for start in range(0, physical_num_tokens, self.config.score_chunk_size):
-                # 当前评分分块的实际 token 数，最后一块可能较短。
-                count = min(self.config.score_chunk_size, physical_num_tokens - start)
-                # 从分页缓存读取的当前分块 K，保留原有 RoPE 编码。
-                keys = _gather_paged_range(
-                    layer.k_cache,
-                    source_block_ids,
-                    start=start,
-                    count=count,
-                    block_size=cache_block_size,
                 )
-                # PyTorch 回退路径生成的当前分块原始分数。
-                chunk_scores = _score_post_rope_keys(
-                    keys,
-                    layer.stats,
-                    round_start=round_start,
-                    offsets=self.offsets,
-                    aggregation=self.config.score_aggregation,
-                )
-                raw_scores[:, :, start : start + count].copy_(chunk_scores)
-            head_variance, head_mean = torch.var_mean(raw_scores, dim=-1, correction=0)
-            layer_output = (
-                parallel_scores[layer_index]
-                if parallel_scores is not None
-                else aggregated_scores
-            )
-            if not aggregate_normalized_scores(
-                raw_scores,
-                head_mean,
-                head_variance,
-                layer_output,
-                physical_num_tokens,
-                layer_aggregation=self.config.layer_aggregation,
-                first_layer=parallel_scores is not None or layer_index == 0,
             ):
                 self._aggregate_torch(
                     raw_scores,
@@ -499,6 +610,7 @@ class TriAttentionMethod(KVCompressionMethod):
                     defer_tp_reduce=parallel_scores is not None,
                 )
 
+        self.profiler.lap("allreduce")
         if parallel_scores is not None:
             import torch.distributed as dist
             from vllm.distributed import get_tp_group
@@ -526,6 +638,11 @@ class TriAttentionMethod(KVCompressionMethod):
         aggregated_scores.nan_to_num_(
             nan=float("-inf"), posinf=1e30, neginf=float("-inf")
         )
+        score_kernel = score_kinds[0] if score_kinds else "none"
+        if any(kind != score_kernel for kind in score_kinds):
+            score_kernel = "mixed"
+        self.profiler.annotate(score_kernel=score_kernel, scoring_layers=layer_count)
+        self.profiler.lap("select")
         return _select_keep_indices(
             aggregated_scores,
             budget=self.config.kv_budget,

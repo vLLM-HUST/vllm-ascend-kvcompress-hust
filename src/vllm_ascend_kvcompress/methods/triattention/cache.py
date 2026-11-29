@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import torch
 
+from .kernels import copy_kv_slots_disjoint
+
 
 # block_ids 是该请求的 cache 页表，而非全局连续页区间。
 # 逻辑 token i → block_ids[i // block_size] * block_size + i % block_size。
@@ -122,6 +124,21 @@ def materialize_selected_tokens(
     destination_slots = token_slots(destination_block_ids, dense_indices, block_size)
     _write_slots(k_cache, destination_slots, gathered_k)
     _write_slots(v_cache, destination_slots, gathered_v)
+
+
+def materialize_kv_disjoint(
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    source_slots: torch.Tensor,
+    destination_slots: torch.Tensor,
+) -> bool:
+    """把已选槽位直接写入互不重叠的目的块。
+
+    调用方必须保证源块与目的块没有交集。重叠时要走
+    ``materialize_token_slots``，先收集到工作区再写回。
+    非 NPU 或布局不适合融合拷贝时返回 False，不修改缓存。
+    """
+    return copy_kv_slots_disjoint(k_cache, v_cache, source_slots, destination_slots)
 
 
 def materialize_token_slots(
