@@ -20,4 +20,5 @@ jobs:
       - name: Run repository checks
         run: |
           python -m pip install . pytest
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           python -m pytest -q tests/test_config.py
