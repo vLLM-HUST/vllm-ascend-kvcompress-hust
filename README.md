@@ -203,7 +203,6 @@ be divisible by the scheduler's cross-group alignment.
 - [Historical V4.6-derived requirements](docs/archive/benchmark/kv-compress-test-requirements.md)
 - [Historical A2/A3 benchmark protocol](docs/archive/benchmark/benchmarking.md)
 - [Historical public long-context benchmarks](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/public-long-context-benchmarks.md)
-- [HTML benchmark leaderboard (Frontier measured points and historical evidence)](docs/results/benchmark-leaderboard.html)
 - [Qwen3.5-35B-A3B adaptation](docs/design/qwen3.5-35b-a3b-adaptation.md)
 - [Packaging and release](docs/development/packaging-and-release.md)
 - [Optimization records](docs/optimization/README.md)

@@ -95,7 +95,7 @@ Mamba/GDN 的循环状态继续使用语义长度。
 | `scripts/benchmark/common/` | 各评测共用的 JSON 写入，以及 solver 吞吐、TTFT、TPOT。 |
 | `scripts/benchmark/pujiang_standard/` | 浦江指定五数据集，协议 [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json)。`run_benchmark.sh` 调用其中的 `cli.py`。插件补充的个性化评测见[评测](../benchmark/README.zh.md)，目前没有对应代码。 |
 | `benchmark_inputs.py`、`fetch_benchmark_originals.py` | CI 保留：外置历史原件的解析与校验下载。 |
-| `kvcompress_leaderboard.py`、`verify_leaderboard_browser.py` | CI 保留：榜单生成、校验和浏览器检查。 |
+| `kvcompress_leaderboard.py` | CI 保留：对照外部原件校验历史榜单数据包。 |
 
 ## 推荐阅读顺序
 

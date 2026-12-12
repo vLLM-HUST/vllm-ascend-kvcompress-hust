@@ -101,7 +101,7 @@ The `scripts/` tools:
 | `scripts/benchmark/common/` | JSON writing and solver throughput, TTFT and TPOT shared by evaluations. |
 | `scripts/benchmark/pujiang_standard/` | Pujiang-specified five datasets, protocol [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json). `run_benchmark.sh` calls its `cli.py`. Plugin-added custom evaluations are listed in [evaluations](../benchmark/README.md) and have no code yet. |
 | `benchmark_inputs.py`, `fetch_benchmark_originals.py` | Retained CI interfaces for external historical originals. |
-| `kvcompress_leaderboard.py`, `verify_leaderboard_browser.py` | Retained CI interfaces for leaderboard generation and browser checks. |
+| `kvcompress_leaderboard.py` | Retained CI interface for verifying historical leaderboard data bundles against external originals. |
 
 ## Recommended reading order
 

@@ -173,7 +173,6 @@ scheduler 与 worker 在步骤边界提交压缩事务，保持语义 RoPE 位�
 - [历史 V4.6 派生测试要求](docs/archive/benchmark/kv-compress-test-requirements.zh.md)
 - [历史 A2/A3 规程](docs/archive/benchmark/benchmarking.zh.md)
 - [历史公开长上下文 Benchmark](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/public-long-context-benchmarks.zh.md)
-- [HTML 测试榜单（Frontier 实测点与历史证据）](docs/results/benchmark-leaderboard.html)
 - [Qwen3.5-35B-A3B 适配](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)
 - [评测](docs/benchmark/README.zh.md)
 - [打包与发布](docs/development/packaging-and-release.zh.md)

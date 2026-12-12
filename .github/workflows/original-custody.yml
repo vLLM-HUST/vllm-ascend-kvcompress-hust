@@ -26,11 +26,3 @@ jobs:
       - run: python scripts/kvcompress_leaderboard.py --check
         env:
           VLLM_HUST_BENCHMARK_ORIGINALS: ${{ runner.temp }}/originals
-      - run: python -m pip install playwright
-      - run: python -m playwright install --with-deps chromium
-      - run: python scripts/verify_leaderboard_browser.py --output "$RUNNER_TEMP/leaderboard-browser"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: leaderboard-browser
-          path: ${{ runner.temp }}/leaderboard-browser
