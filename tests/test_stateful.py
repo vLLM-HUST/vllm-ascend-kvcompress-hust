@@ -892,3 +892,51 @@ def test_balance_scheduler_requires_disabled_balancing() -> None:
     scheduler._balance_enabled = True
     with pytest.raises(RuntimeError, match="balance scheduling must be disabled"):
         SchedulerCompressionState(scheduler, _selection())
+
+
+@pytest.mark.parametrize("semantic,expected", [(255, False), (256, True), (300, True)])
+def test_first_compression_after_short_prefill(semantic, expected):
+    scheduler, _, _ = _scheduler()
+    scheduler.requests["r"].num_prompt_tokens = 128
+    scheduler.requests["r"].num_computed_tokens = semantic
+    state = SchedulerCompressionState(scheduler, _selection())
+    state.after_schedule(
+        SimpleNamespace(
+            num_scheduled_tokens={"r": 1},
+            finished_req_ids=set(),
+            preempted_req_ids=set(),
+        )
+    )
+    assert ("r" in state.pending) is expected
+    if expected:
+        assert state.pending["r"].plan.semantic_anchor == semantic
+        assert state.pending["r"].plan.physical_anchor == 128
+
+
+def test_first_decode_compression_stays_disabled_for_speculation():
+    scheduler, _, _ = _scheduler()
+    state = SchedulerCompressionState(scheduler, _selection())
+    scheduler.vllm_config.speculative_config = SimpleNamespace()
+    scheduler.requests["r"].num_prompt_tokens = 128
+    state.after_schedule(
+        SimpleNamespace(
+            num_scheduled_tokens={"r": 1},
+            finished_req_ids=set(),
+            preempted_req_ids=set(),
+        )
+    )
+    assert not state.pending
+
+
+def test_partial_prefill_above_threshold_is_not_compressed():
+    scheduler, _, _ = _scheduler()
+    scheduler.requests["r"].num_computed_tokens = 280
+    state = SchedulerCompressionState(scheduler, _selection())
+    state.after_schedule(
+        SimpleNamespace(
+            num_scheduled_tokens={"r": 24},
+            finished_req_ids=set(),
+            preempted_req_ids=set(),
+        )
+    )
+    assert not state.pending

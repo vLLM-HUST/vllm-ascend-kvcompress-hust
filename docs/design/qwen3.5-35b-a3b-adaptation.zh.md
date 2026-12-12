@@ -72,6 +72,6 @@ V3 会保护开头 128 个和最近 512 个 token，把中间上下文切成 8 �
 ## 校准与验证
 
 使用[校准指南](../development/calibration-artifacts.zh.md)，并从
-[测试规程索引](../benchmark/README.zh.md)选择适用规程。旧版 eager 启动命令、
+[评测](../benchmark/README.zh.md)选择适用项。旧版 eager 启动命令、
 2026-09-20 质量矩阵和 2026-09-27 诊断保存在
 [历史适配记录](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/qwen3.5-20260920-adaptation-results.zh.md)。

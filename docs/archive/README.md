@@ -3,8 +3,7 @@
 English | [简体中文](README.zh.md)
 
 These records preserve the code, host, model, and workload scope at the time of
-measurement. For new comparisons, choose an applicable protocol from the
-[benchmark index](../benchmark/README.md).
+measurement. 
 
 | Archive area | Contents |
 | --- | --- |

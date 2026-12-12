@@ -328,14 +328,14 @@ class AscendKVCompressionProvider:
             raise RuntimeError("Ascend KV compression provider is not cache-bound")
         # 只有 scheduler 授权且已保留私有目的块的计划才可执行；
         # worker 不自行申请或释放块。
-        # 初次压缩只在 prompt 恰好完成时触发；普通 decode 之后可按物理阈值再次触发。
+        # 完整 prompt 之后可首次压缩，普通 decode 也可在越过物理门槛时触发。
         plans = getattr(scheduler_output, PLAN_ATTRIBUTE, {})
         for request_id, scheduled in scheduler_output.num_scheduled_tokens.items():
             plan = plans.get(request_id)
             if plan is None:
                 continue
             # 同一计划可能因异步流水线再次可见；已写入但未确认时不能重复搬运。
-            # 首次压缩等 prompt 完成，之后按 active 锚点推算当前物理窗口。
+            # 首次压缩不得早于 prompt 完成，之后按 active 锚点推算物理窗口。
             if request_id in self.pending:
                 continue
             request = self.runner.requests.get(request_id)
@@ -353,10 +353,14 @@ class AscendKVCompressionProvider:
             active = self.active.get(request_id)
             if active is None:
                 physical = semantic
-                if semantic != int(request.num_prompt_tokens):
+                if semantic < int(request.num_prompt_tokens):
                     continue
             else:
                 physical = active.physical_tokens(semantic)
+            if self.vllm_config.speculative_config is not None and (
+                active is not None or semantic != int(request.num_prompt_tokens)
+            ):
+                continue
             if (
                 semantic != plan.semantic_anchor
                 or plan.physical_anchor != self.runtime_spec.max_physical_num_tokens

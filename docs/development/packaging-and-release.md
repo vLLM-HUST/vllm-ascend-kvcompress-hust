@@ -26,7 +26,7 @@ model revision, calibration SHA-256, workload file hash, configuration, and
 source revision. Run the CPU and NPU correctness suites, an isolated wheel
 install, manager discovery/configure/enable/check/disable/forget lifecycle,
 and each benchmark required by the release's stated claims. Choose protocols
-from the [benchmark index](../benchmark/README.md), and record their acceptance
+from [evaluations](../benchmark/README.md), and record their acceptance
 metrics before measuring.
 Report all regressions and preserve raw reports and server logs on durable
 storage outside temporary build directories.

@@ -137,6 +137,8 @@ Run the full plugin tests and NPU smoke/model checks before benchmarking.
 
 For a custom `--prefix`, export `KVCOMPRESS_HOST_ENV` to that same path when using the launcher.
 
-## Plugin-off/on evaluation and clients
+## Plugin-off/on evaluation
 
-See the [Pujiang guide](../benchmark/pujiang.md) for same-base plugin-off/on comparisons, external clients and unified entry points. Both arms share this host environment, toolchain and compatibility bridge.
+See the [Pujiang-specified five datasets](../benchmark/pujiang-standard.md) for same-base plugin-off/on comparisons and the frozen five-dataset entry. Both arms share this host environment, toolchain and compatibility bridge.
+
+The benchmark launcher applies the same Ascend fusion-cache ABI bridge to both arms. When the fusion backend returns GraphModule, it reuses the host scoped context to disable incompatible PyTorch AOT serialization while retaining fusion compilation, graph execution and Ascend-owned caching. Settings are restored after compilation. Host source is unchanged; other compilation paths still require their own validation.

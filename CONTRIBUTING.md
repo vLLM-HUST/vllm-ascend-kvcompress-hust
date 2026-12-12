@@ -40,7 +40,7 @@ git diff --check
 ```
 
 Runtime changes require checks for the affected paths. For a performance
-claim, choose the relevant [benchmark protocol](docs/benchmark/README.md)
+claim, choose the relevant entry in [evaluations](docs/benchmark/README.md)
 before measuring, compare baseline and candidate as it specifies, and report
 regressions. Use an idle assigned NPU, then confirm service processes exit and
 the allocation is released. Do not modify sibling HUST repositories to make

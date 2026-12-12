@@ -97,9 +97,9 @@ The `scripts/` tools:
 | File | Responsibility |
 | --- | --- |
 | `scripts/run_benchmark.sh`, `scripts/set_env.sh` | User entry points for evaluation and environment configuration. |
-| `scripts/env/` | Install/check the shared HUST host, launch plugin-off/on arms and manage isolated clients. |
-| `scripts/benchmark/pujiang/` | Five dataset adapters; the first three delegate to external clients, the last two are empty. |
-| `scripts/benchmark/common/` | Frozen random selections, upstream API adapters, paired lifecycles, performance and reports. |
+| `scripts/env/` | Install and check the shared HUST host, and launch B0 with the plugin off or B1 with the plugin on. |
+| `scripts/benchmark/common/` | JSON writing and solver throughput, TTFT and TPOT shared by evaluations. |
+| `scripts/benchmark/pujiang_standard/` | Pujiang-specified five datasets, protocol [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json). `run_benchmark.sh` calls its `cli.py`. Plugin-added custom evaluations are listed in [evaluations](../benchmark/README.md) and have no code yet. |
 | `benchmark_inputs.py`, `fetch_benchmark_originals.py` | Retained CI interfaces for external historical originals. |
 | `kvcompress_leaderboard.py`, `verify_leaderboard_browser.py` | Retained CI interfaces for leaderboard generation and browser checks. |
 

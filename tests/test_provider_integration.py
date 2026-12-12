@@ -257,3 +257,41 @@ def test_worker_output_limit_gates_authorized_compression(
         request.max_tokens = 64
     provider.compress_scheduled_requests(output)
     assert provider.pending["r"] == PendingCompression(300, 128, (50,))
+
+
+@pytest.mark.parametrize("speculative", [False, True])
+def test_worker_first_compression_on_decode(speculative):
+    provider = _provider()
+    provider.vllm_config.speculative_config = SimpleNamespace() if speculative else None
+    request = SimpleNamespace(
+        num_computed_tokens=255,
+        num_prompt_tokens=128,
+        max_tokens=128,
+        block_ids=([2, 0, 3],),
+    )
+    provider.runner = SimpleNamespace(
+        device=torch.device("cpu"), requests={"r": request}
+    )
+    provider.compress_scheduled_requests(_output_with_plan(256, (2, 0, 3), (50,), 1))
+    assert ("r" in provider.pending) is (not speculative)
+    if not speculative:
+        assert provider.pending["r"] == PendingCompression(256, 128, (50,))
+        assert provider.method.last_request.physical_num_tokens == 256
+
+
+def test_worker_partial_prefill_above_threshold_is_not_compressed():
+    provider = _provider()
+    provider.runner = SimpleNamespace(
+        device=torch.device("cpu"),
+        requests={
+            "r": SimpleNamespace(
+                num_computed_tokens=279,
+                num_prompt_tokens=300,
+                max_tokens=128,
+                block_ids=([2, 0, 3],),
+            )
+        },
+    )
+    provider.compress_scheduled_requests(_output_with_plan(280, (2, 0, 3), (50,), 1))
+    assert not provider.pending
+    assert provider.method.last_request is None

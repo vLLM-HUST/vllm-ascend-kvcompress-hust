@@ -9,9 +9,9 @@
 - 将压缩后端、共享运行时状态、Ascend 宿主集成和旧扩展适配分层。
 - 使用固定 HUST 源码基座，通过[一键安装脚本](environment-installation.zh.md)
   配置 `kvcompress-host` 长期环境，后续插件版本共用该环境。
-- 评估采用浦江实验室指定的 MMLU-Pro、HLE-Verified、SWE-bench-Pro、
-  FrontierScience 和 TerminalBench 2.1；MMLU-Pro 提供固定客户端、数据下载、
-  冻结计划及评估脚本，见[测试规程](../benchmark/README.zh.md)。
+- 评测入口遵循冻结协议 [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json)。`scripts/run_benchmark.sh`
+  读取固定题单；B0 关闭插件，B1 在同一宿主上启用插件。SWE 与 Terminal 回放公开轨迹。
+  见[评测](../benchmark/README.zh.md)。
 
 待发布
 

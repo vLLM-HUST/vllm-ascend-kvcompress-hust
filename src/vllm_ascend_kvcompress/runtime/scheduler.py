@@ -496,7 +496,7 @@ class SchedulerCompressionState:
             cache_manager.remove_skipped_blocks = remove_skipped_blocks
 
     # 计划在原 schedule 返回后附加，宿主本步 forward 仍读写源块。
-    # 首次只选 final-prefill；压缩后按物理长度增长触发下一轮；
+    # 首次在完整 prefill 后按物理长度触发，包含普通 decode 越过门槛；
     # MTP2 禁止 decode 再压缩。
     # 空闲块不足时跳过本轮，不通过原地搬运绕过目的块所有权约束。
     def after_schedule(self, output: Any) -> None:
@@ -530,13 +530,15 @@ class SchedulerCompressionState:
             active = self.active.get(request_id)
             if active is None:
                 physical = semantic
-                if semantic != int(request.num_prompt_tokens):
+                if semantic < int(request.num_prompt_tokens):
                     continue
             else:
                 physical = active.physical_tokens(semantic)
             if physical < self.threshold:
                 continue
-            if self.scheduler.vllm_config.speculative_config is not None and active:
+            if self.scheduler.vllm_config.speculative_config is not None and (
+                active is not None or semantic != int(request.num_prompt_tokens)
+            ):
                 # 解码步中的乐观 MTP 长度可能在验收后回退；
                 # 首次提示词压缩则不包含草稿 KV。
                 continue

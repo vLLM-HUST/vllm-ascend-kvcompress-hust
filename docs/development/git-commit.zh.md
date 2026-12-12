@@ -25,7 +25,7 @@
 
 检查 `git status` 和完整暂存 diff，保留用户已有改动；运行与改动相关的检查和
 `git diff --check`。模型文件、原始 prompt、日志、凭据及 `dev/` 不入库。
-作性能结论前，从[测试规程索引](../benchmark/README.zh.md)选择适用规程，
+作性能结论前，从[评测](../benchmark/README.zh.md)选择适用项，
 按其对照规则测量，并在提交正文中链接结果证据。
 作者身份必须来自维护者指令或本仓库 Git 配置，不得自行编造；未经授权不 amend
 或 push。

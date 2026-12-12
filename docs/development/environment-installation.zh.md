@@ -116,6 +116,8 @@ benchmark 前还需完成插件完整测试、NPU smoke 和模型检查。
 
 使用自定义 `--prefix` 时，启动器需设置相同路径的 `KVCOMPRESS_HOST_ENV`。
 
-## 插件开关对照与评测客户端
+## 插件开关对照
 
-同基座插件开关对照、外部客户端及统一入口见[浦江评测指南](../benchmark/pujiang.zh.md)。两侧共用本页宿主环境、工具链及兼容桥。
+同基座插件开关对照和浦江指定五数据集入口见[浦江指定五数据集](../benchmark/pujiang-standard.zh.md)。两侧共用本页宿主环境、工具链及兼容桥。
+
+评测启动器对两臂使用相同的 Ascend fusion 编译缓存 ABI 桥接：fusion 后端返回 GraphModule 时，复用宿主局部上下文关闭 PyTorch AOT 序列化，保留 fusion 编译、图执行与 Ascend 自身缓存；退出编译时恢复设置。该桥接不改写宿主源码，不能据此宣称其他编译路径已验证。

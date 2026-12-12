@@ -14,7 +14,7 @@
 | 主题 | 文档 |
 | --- | --- |
 | 用户指南 | [安装、配置、校准、服务与排障](usage/README.zh.md) |
-| 测试规程 | [按负载与结论选择规程](benchmark/README.zh.md) |
+| 评测 | [标准评测与个性化评测](benchmark/README.zh.md) |
 | 实现设计 | [方法 API 与 TriAttention](design/methods.zh.md)、[Ascend 适配](design/ascend-adaptation-vs-triattention-vllm.zh.md)、[Qwen3.5 混合模型](design/qwen3.5-35b-a3b-adaptation.zh.md) |
 | 优化记录 | [按日期整理的实现与调参记录](optimization/README.zh.md) |
 | 开发 | [版本记录](development/version-history.zh.md)、[源码阅读](development/source-reading.zh.md)、[环境](development/environment-installation.zh.md)、[校准](development/calibration-artifacts.zh.md)、[归属与许可](development/ownership-and-licensing.zh.md)、[提交规范](development/git-commit.zh.md)、[打包发布](development/packaging-and-release.zh.md) |
@@ -35,6 +35,3 @@
 [2026-09-20 验证](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/validation.zh.md)和
 [0.2 结果](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b36edbc7698e3ca188904d0e20495ed2924a8525/archive/mod-targeted-20261023/compress/snapshot/docs/archive/results/results-0.2.zh.md)属于旧工作负载与宿主栈，
 不得与不同 cohort 的结果混合计算。
-
-[MMLU-Pro](benchmark/mmlu-pro.zh.md) ·
-[浦江评测：客户端下载、环境、固定 smoke 与 B0/B1 对比](benchmark/pujiang.zh.md)

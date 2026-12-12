@@ -1,42 +1,22 @@
-# Repository working rules
+# 仓库工作规则
 
-## Scope
+## 范围
 
-- Keep this file concise and in English. State shared rules and link to their
-  documentation instead of repeating procedures or implementation details.
-- Read [AGENTS.dev.md](AGENTS.dev.md) when present. It is ignored local guidance
-  for machine paths, model mounts, persistence, resource limits, Git identity
-  and workspace status; keep those details out of shared instructions.
-- Preserve pre-existing changes in sibling HUST worktrees.
-  Do not modify host repositories merely to make plugin checks pass.
+- 本文件保持简短，使用中文。陈述共用规则并链接到对应文档，不重复操作步骤或实现细节。
+- 存在 [AGENTS.dev.md](AGENTS.dev.md) 时先阅读。它是被忽略的本地说明，记录和当前机器相关的额外说明，这些内容不写入共用说明。
+- 保留同级 HUST 工作区中已有的改动。不要为了让插件检查通过而修改宿主仓库。
 
-## Development
+## 开发
 
-- Follow the [method architecture](docs/design/methods.md) and
-  [contribution guide](CONTRIBUTING.md). Preserve method boundaries,
-  default-off activation, compatibility guards and rollback behavior.
-- Use the [fixed HUST environment](docs/development/environment-installation.md)
-  and [host lock](requirements/ascend-host.json). Keep environment names
-  independent of plugin releases; do not change the host stack incidentally.
-- Follow [commit conventions](docs/development/git-commit.md). Version edits
-  do not authorize commits, pushes or publication.
+- 遵循[方法架构](docs/design/methods.zh.md)和[贡献指南](CONTRIBUTING.zh.md)。
+- 使用[固定 HUST 环境](docs/development/environment-installation.zh.md)和[宿主锁定](requirements/ascend-host.json)。环境名称独立于插件版本；不要顺带改动宿主栈。
+- 遵循[提交规范](docs/development/git-commit.zh.md)。修改版本号并不授权提交、推送或发布。
 
-## Documentation and evidence
+## 文档与证据
 
-- Avoid tying reusable documentation and scripts to specific releases,
-  especially environment setup and dataset evaluation workflows that may
-  apply across multiple versions. Use version labels only when necessary.
-- Keep authored `docs/**/*.md` files in English/Chinese pairs. Update the
-  [documentation index](docs/README.md), its Chinese counterpart and affected
-  consumers when moving documents.
-- Choose the applicable [benchmark protocol](docs/benchmark/README.md) before
-  measuring; retain workload boundaries, failures and regressions.
-- Follow [original custody](docs/usage/benchmark-originals.md). Measured results,
-  logs, profiles and historical measurement narratives belong in
-  `vLLM-HUST/vllm-hust-benchmark`; this repository retains implementation,
-  protocols, synthetic fixtures and checksum-bound links. Preserve historical
-  version, host and model identities rather than relabeling old evidence.
-- Keep personal reports and temporary outputs in ignored `dev/`. Store downloaded
-  evaluation inputs and plans in `../.benchmarks/` relative to this repository,
-  and local run results in its `results/` directory. Local outputs are not
-  published evidence. Never publish secrets or private inputs.
+- 可复用的文档和脚本不要绑定到某个具体版本，尤其是可能跨多个版本使用的环境安装和数据集评测流程。只在必要时使用版本标签。
+- 编写的 `docs/**/*.md` 保持中英成对。移动文档时，更新[文档索引](docs/README.zh.md)、其中文对应页，以及受影响的引用。
+- 保持项目文档与代码实现一致，在功能、接口、配置或使用方式发生变化时同步更新相关文档，及时清理过时内容。文档应简洁、准确、易懂，聚焦核心设计、必要说明和使用方法，避免过度防御性写作、冗余解释、无关实现细节及临时开发记录。明确各文档的职责与内容边界，同一内容应集中维护，其他文档按需引用，避免跨文档重复编写。优先维护已有文档，避免不必要的新增与拆分，确保文档具有长期维护价值。
+- 测量前从[评测](docs/benchmark/README.zh.md)选择适用项；保留负载边界、失败和回归。
+- 最终正式要提交的结果遵循[原件保管](docs/usage/benchmark-originals.zh.md)。实测结果、日志、性能剖面和历史测量叙述放在 `vLLM-HUST/vllm-hust-benchmark`；本仓库保留实现、协议、合成夹具和带校验和的链接。历史版本、宿主和模型身份保持原样，不把旧证据改标成新身份。
+- 个人报告和临时输出放在被忽略的 `dev/`。下载的评测输入和计划放在本仓库相对路径 `../.benchmarks/`，本地运行结果放在其 `results/`。本地输出不是已发布证据。不要发布密钥或私有输入。

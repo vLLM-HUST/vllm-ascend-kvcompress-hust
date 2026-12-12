@@ -179,3 +179,5 @@ my_method = "my_package.method:create_method"
 
 [冻结的方法说明及当时测试结论](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.zh.md)。
 当前文档描述实现契约，不把旧测试结果推广为当前质量或性能保证。
+
+普通非投机请求在完整 prefill 后，物理 KV 长度达到阈值即可首次压缩，包括短 prompt 在 decode 中增长越过阈值的情况。后续按 active 锚点计算物理长度并允许再次压缩。MTP 仍只允许 final-prefill 首次压缩，禁止 decode 首次或再次压缩，避免使用尚未确认的投机 token。所有路径保留输出预算门槛、私有目的块和提交确认要求。

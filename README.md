@@ -8,8 +8,8 @@ compress KV caches on Ascend NPUs. The plugin is disabled by default and is
 activated through Extension Manager or explicit configuration.
 
 See [version history](docs/development/version-history.md) for version changes.
-The [benchmark protocols](docs/benchmark/README.md) cover Pujiang Laboratory's
-designated datasets and the MMLU-Pro evaluation workflow.
+[Evaluations](docs/benchmark/README.md) separate the project-required standard
+evaluation from custom evaluations added by this plugin.
 
 ## Ownership and maintenance
 
@@ -199,7 +199,7 @@ be divisible by the scheduler's cross-group alignment.
 
 - [Documentation map (current vs. historical)](docs/README.md)
 - [Historical 2026-09-20 engineering validation](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/validation.md)
-- [Benchmark procedures](docs/benchmark/README.md)
+- [Evaluations](docs/benchmark/README.md)
 - [Historical V4.6-derived requirements](docs/archive/benchmark/kv-compress-test-requirements.md)
 - [Historical A2/A3 benchmark protocol](docs/archive/benchmark/benchmarking.md)
 - [Historical public long-context benchmarks](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/public-long-context-benchmarks.md)

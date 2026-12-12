@@ -41,13 +41,24 @@ class BridgeLoader(Loader):
         cls.load_model = load_model
 
 
+class CompilerBridgeLoader(BridgeLoader):
+    def exec_module(self, module):
+        self.wrapped.exec_module(module)
+        compat.install_ascend_fusion_cache_compat(module)
+
+
 class BridgeFinder(MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != "vllm_ascend.worker.model_runner_v1":
+        loaders = {
+            "vllm_ascend.worker.model_runner_v1": BridgeLoader,
+            "vllm_ascend.compilation.compiler_interface": CompilerBridgeLoader,
+        }
+        loader = loaders.get(fullname)
+        if loader is None:
             return None
         spec = PathFinder.find_spec(fullname, path)
         if spec is not None:
-            spec.loader = BridgeLoader(spec.loader)
+            spec.loader = loader(spec.loader)
         return spec
 
 

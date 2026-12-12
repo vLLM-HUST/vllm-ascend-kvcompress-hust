@@ -8,6 +8,7 @@ import os
 import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
+from functools import wraps
 from typing import Any, NamedTuple
 
 from vllm.logger import logger
@@ -630,3 +631,28 @@ def prepare_model_load(vllm_config: Any) -> None:
         if install_missing_chunk_output_op():
             logger.info("Using plugin-owned Triton Qwen GDN output operator")
     install_grouped_topk_router_compat()
+
+
+def install_ascend_fusion_cache_compat(compiler_module: Any) -> bool:
+    """让返回 GraphModule 的 Ascend fusion 编译保留执行图，跳过不兼容的 AOT 序列化。"""
+    operation = getattr(compiler_module, "fusion_pass_compile", None)
+    cache_context = getattr(
+        compiler_module, "_disable_pytorch_aot_cache_for_npugraph_ex", None
+    )
+    if not callable(operation) or not callable(cache_context):
+        return False
+    marker = "_ascend_kvcompress_fusion_cache_compat_v1"
+    if getattr(operation, marker, False):
+        return False
+
+    @wraps(operation)
+    def compile_without_aot_serialization(*args: Any, **kwargs: Any) -> Any:
+        # 复用宿主已有的局部上下文；它恢复配置，并保留 Ascend 自身的图缓存。
+        # GraphModule 仍由 fusion 编译器生成，不退回 eager 或绕过编译。
+        with cache_context():
+            return operation(*args, **kwargs)
+
+    setattr(compile_without_aot_serialization, marker, True)
+    compiler_module.fusion_pass_compile = compile_without_aot_serialization
+    logger.info("Installed Ascend fusion AOT-cache ABI compatibility; graphs retained")
+    return True

@@ -20,7 +20,7 @@ Use the matching host stack and confirm that the model is fully loaded before
 sending traffic. The first start may spend time calibrating if `stats_path`
 does not exist. The example keeps optional prefix caching, async scheduling,
 and speculative decoding out of the initial smoke test. Check the applicable
-[benchmark protocols](../benchmark/README.md) before measuring combinations
+[evaluations](../benchmark/README.md) before measuring combinations
 of these features.
 
 Check that the OpenAI-compatible endpoint responds:
@@ -43,6 +43,6 @@ never crosses the threshold, no commit is expected.
 
 Capture the exact model revision, config, host versions, NPU layout, request
 length, and logs when reporting a result. For a performance or quality claim,
-choose the applicable [benchmark protocol](../benchmark/README.md) and follow
+choose the applicable entry in [evaluations](../benchmark/README.md) and follow
 its comparison and acceptance rules. One successful compressed response is
 an integration check only.

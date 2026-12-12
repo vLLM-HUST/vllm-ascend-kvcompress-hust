@@ -91,9 +91,9 @@ Mamba/GDN 的循环状态继续使用语义长度。
 | 文件 | 作用 |
 | --- | --- |
 | `scripts/run_benchmark.sh`、`scripts/set_env.sh` | 评测与环境配置的用户入口。 |
-| `scripts/env/` | 共享 HUST 宿主环境的安装校验、插件开关对照及独立评测客户端管理。 |
-| `scripts/benchmark/pujiang/` | 五项指定数据集入口；前三项对接外部客户端，后两项留空。 |
-| `scripts/benchmark/common/` | 固定随机采样、上游接口适配、配对生命周期、性能与结果汇总。 |
+| `scripts/env/` | 共享 HUST 宿主环境的安装校验，以及 B0 关闭插件、B1 启用插件的启动。 |
+| `scripts/benchmark/common/` | 各评测共用的 JSON 写入，以及 solver 吞吐、TTFT、TPOT。 |
+| `scripts/benchmark/pujiang_standard/` | 浦江指定五数据集，协议 [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json)。`run_benchmark.sh` 调用其中的 `cli.py`。插件补充的个性化评测见[评测](../benchmark/README.zh.md)，目前没有对应代码。 |
 | `benchmark_inputs.py`、`fetch_benchmark_originals.py` | CI 保留：外置历史原件的解析与校验下载。 |
 | `kvcompress_leaderboard.py`、`verify_leaderboard_browser.py` | CI 保留：榜单生成、校验和浏览器检查。 |
 

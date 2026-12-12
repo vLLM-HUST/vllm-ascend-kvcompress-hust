@@ -17,7 +17,7 @@ after archival.
 | Topic | Documents |
 | --- | --- |
 | User guides | [Install, configure, calibrate, serve, and troubleshoot](usage/README.md) |
-| Benchmark protocols | [Choose a protocol for the workload and claim](benchmark/README.md) |
+| Evaluations | [Standard and custom evaluations](benchmark/README.md) |
 | Implementation | [Method API and TriAttention](design/methods.md), [Ascend adaptation](design/ascend-adaptation-vs-triattention-vllm.md), [Qwen3.5 hybrid model](design/qwen3.5-35b-a3b-adaptation.md) |
 | Optimization history | [Dated implementation and tuning records](optimization/README.md) |
 | Development | [Version history](development/version-history.md), [Source reading](development/source-reading.md), [environment](development/environment-installation.md), [calibration](development/calibration-artifacts.md), [ownership and licensing](development/ownership-and-licensing.md), [commit conventions](development/git-commit.md), [packaging and release](development/packaging-and-release.md) |
@@ -38,6 +38,3 @@ contains the full sequence of positive and negative local pairs, including the
 [2026-09-20 validation](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/validation.md), and
 [0.2 results](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b36edbc7698e3ca188904d0e20495ed2924a8525/archive/mod-targeted-20261023/compress/snapshot/docs/archive/results/results-0.2.md) describe older workloads and
 host stacks. Do not pool measurements from different cohorts.
-
-[MMLU-Pro](benchmark/mmlu-pro.md) ·
-[Pujiang evaluation: clients, environments, frozen smoke and B0/B1 pairs](benchmark/pujiang.md)

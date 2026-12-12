@@ -10,10 +10,10 @@ This page records implementation changes by plugin version.
   and legacy extension adapters.
 - Use the pinned HUST source base with the [one-command environment installer](environment-installation.md)
   for the persistent `kvcompress-host` overlay shared across plugin releases.
-- Adopt Pujiang Laboratory's designated MMLU-Pro, HLE-Verified, SWE-bench-Pro,
-  FrontierScience and TerminalBench 2.1 evaluations. MMLU-Pro has a pinned
-  client, dataset download, frozen plan and evaluation scripts; see the
-  [benchmark protocols](../benchmark/README.md).
+- The evaluation entry follows frozen protocol [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json).
+  `scripts/run_benchmark.sh` reads the fixed manifests. B0 disables the plugin
+  and B1 enables it on the same host. SWE and Terminal replay public traces.
+  See [evaluations](../benchmark/README.md).
 
 To be released
 

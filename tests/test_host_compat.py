@@ -401,3 +401,43 @@ def test_removed_model_routing_flag_uses_disabled_aux_output() -> None:
     )
     with pytest.raises(RuntimeError, match="routed-expert output"):
         install_removed_model_routing_flag(enabled)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_fusion_cache_bridge_retains_compile_and_restores_context(fail):
+    from contextlib import contextmanager
+
+    from vllm_ascend_kvcompress.host.compat import install_ascend_fusion_cache_compat
+
+    events = []
+
+    @contextmanager
+    def context():
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    graph = object()
+
+    def compile_graph(value, *, flag):
+        assert events == ["enter"]
+        assert value is graph and flag
+        events.append("compile")
+        if fail:
+            raise RuntimeError("compiler failed")
+        return graph, None
+
+    module = SimpleNamespace(
+        fusion_pass_compile=compile_graph,
+        _disable_pytorch_aot_cache_for_npugraph_ex=context,
+    )
+    assert install_ascend_fusion_cache_compat(module)
+    assert not install_ascend_fusion_cache_compat(module)
+    if fail:
+        with pytest.raises(RuntimeError, match="compiler failed"):
+            module.fusion_pass_compile(graph, flag=True)
+    else:
+        assert module.fusion_pass_compile(graph, flag=True) == (graph, None)
+    assert events == ["enter", "compile", "exit"]

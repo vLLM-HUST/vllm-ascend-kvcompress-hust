@@ -242,3 +242,5 @@ bad factories, and name mismatches fail closed.
 
 [Original method description and historical conclusions](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.md).
 This page describes the implementation contract, not a current quality or performance guarantee.
+
+For ordinary non-speculative requests, initial compression may occur once prefill is complete and physical KV length reaches the threshold, including a short prompt crossing the threshold during decode. Subsequent compression uses the active anchor to track physical length. MTP remains limited to initial compression at final prefill; initial or repeated decode compression is prohibited to avoid unaccepted speculative tokens. Output-budget gates, private destination blocks and commit acknowledgements remain required.

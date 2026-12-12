@@ -7,7 +7,7 @@
 插件默认关闭，通过 Extension Manager 或显式配置启用。
 
 版本变化见[版本记录](docs/development/version-history.zh.md)。
-浦江实验室指定数据集及 MMLU-Pro 评估流程见[测试规程](docs/benchmark/README.zh.md)。
+评测区分项目组要求的标准评测和插件补充的个性化评测，见[评测](docs/benchmark/README.zh.md)。
 
 ## 归属与维护
 
@@ -175,7 +175,7 @@ scheduler 与 worker 在步骤边界提交压缩事务，保持语义 RoPE 位�
 - [历史公开长上下文 Benchmark](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/public-long-context-benchmarks.zh.md)
 - [HTML 测试榜单（Frontier 实测点与历史证据）](docs/results/benchmark-leaderboard.html)
 - [Qwen3.5-35B-A3B 适配](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)
-- [测试规程](docs/benchmark/README.zh.md)
+- [评测](docs/benchmark/README.zh.md)
 - [打包与发布](docs/development/packaging-and-release.zh.md)
 - [优化记录](docs/optimization/README.zh.md)
 - [方法扩展 API](docs/design/methods.zh.md)

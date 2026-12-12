@@ -83,6 +83,6 @@ physical budget are workload-specific choices.
 ## Calibration and validation
 
 Use the [calibration guide](../development/calibration-artifacts.md) and choose
-the relevant protocol from the [benchmark index](../benchmark/README.md). The
+the relevant entry from [evaluations](../benchmark/README.md). The
 older eager launch commands, 2026-09-20 quality matrix, and 2026-09-27
 diagnostics are preserved in the [historical adaptation record](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/qwen3.5-20260920-adaptation-results.md).

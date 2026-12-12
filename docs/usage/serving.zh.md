@@ -18,7 +18,7 @@ vllm-hust-ext run -- vllm serve /path/to/Qwen3.5-35B-A3B \
 使用匹配的宿主栈，并等待模型完全加载后再发请求。如果 `stats_path` 不存在，
 首次启动可能需要较长时间进行校准。这个初次检查示例没有打开前缀缓存、
 异步调度或推测解码；测量这些组合前应检查适用的
-[测试规程](../benchmark/README.zh.md)。
+[评测](../benchmark/README.zh.md)。
 
 检查 OpenAI 兼容接口是否响应：
 
@@ -37,5 +37,5 @@ curl -fsS http://127.0.0.1:8000/v1/completions \
 负载未达到门槛时，预期不会出现 commit。
 
 报告结果时记录精确模型 revision、配置、宿主版本、NPU 布局、请求长度和日志。
-性能或质量结论须选择适用的[测试规程](../benchmark/README.zh.md)，
+性能或质量结论须从[评测](../benchmark/README.zh.md)选择适用项，
 遵循其对照与验收规则；一次压缩请求成功仅是集成检查。

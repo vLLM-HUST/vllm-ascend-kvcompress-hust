@@ -37,7 +37,7 @@ git diff --check
 ```
 
 运行时改动须检查受影响的路径。作性能结论前，从
-[测试规程索引](docs/benchmark/README.zh.md)选择适用规程，
+[评测](docs/benchmark/README.zh.md)选择适用项，
 按其要求比较基线与候选并报告退化。使用空闲且已分配的 NPU，测试后确认
 服务进程退出并释放 NPU。不得为了让本插件通过测试而修改相邻的 HUST 仓库。
 
