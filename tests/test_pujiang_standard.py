@@ -13,6 +13,7 @@ from scripts.benchmark.pujiang_standard.execute import (
     compare_tokenize,
     parse_sse,
 )
+from scripts.benchmark.pujiang_standard.graders import grader_identity
 from scripts.benchmark.pujiang_standard.identity import (
     activation_from_log,
     tokenizer_files,
@@ -374,6 +375,7 @@ def test_hle_task_hash_and_judge_skip(bundle):
     assert task["case_id"] == case["case_id"]
     assert canonical_sha(task) == case["task_sha256"]
     rows, skipped = build_judge_rows(
+        "hle",
         [case],
         [{"case_id": case["case_id"], "question": "Q", "answer": "A"}],
         [{"case_id": case["case_id"], "status": "failed", "text": ""}],
@@ -547,10 +549,30 @@ def test_judge_subset_keeps_full_denominator(bundle, tmp_path, monkeypatch):
     }
     monkeypatch.setattr(execute, "dataset_plan", lambda *_: dataset)
 
-    def transport(*_):
-        return {"status": "ok", "text": '{"correct":true}'}
+    def transport(_url, body, *_):
+        assert body["response_format"]["json_schema"]["name"] == "ExtractedAnswer"
+        assert body["response_format"]["json_schema"]["strict"] is True
+        return {
+            "status": "ok",
+            "finish_reason": "stop",
+            "text": json.dumps(
+                {
+                    "extracted_final_answer": "A",
+                    "reasoning": "matches",
+                    "correct": "yes",
+                    "confidence": 100,
+                    "strict": True,
+                }
+            ),
+        }
 
-    rows = [{"case_id": "b", "messages": [{"role": "user", "content": "Q"}]}]
+    rows = [
+        {
+            "case_id": "b",
+            "grading": grader_identity("hle"),
+            "messages": [{"role": "user", "content": "Q"}],
+        }
+    ]
     summary = execute.run_arm(
         bundle,
         "full",
@@ -569,6 +591,9 @@ def test_judge_subset_keeps_full_denominator(bundle, tmp_path, monkeypatch):
     assert summary["quality"]["correct"] == 1
     assert summary["quality"]["unresolved"] == 2
     assert summary["quality"]["by_stratum"]["gold:text"]["missing"] == 2
+    saved = json.loads((tmp_path / "out/requests.jsonl").read_text())
+    assert saved["judge_status"] == "correct"
+    assert saved["grade"]["extracted_final_answer"] == "A"
     with pytest.raises(ValueError, match="case order"):
         execute._ordered_rows(dataset["cases"], [{"case_id": "unknown"}], True)
     with pytest.raises(ValueError, match="case order"):

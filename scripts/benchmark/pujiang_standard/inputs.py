@@ -7,21 +7,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .graders import HLE_SYSTEM_PROMPT, grader_identity, judge_prompt
 from .requests import canonical_sha
 
 INITIAL_PROMPT_SHA256 = (
     "d7337806b4d84eef7a86bcb20bf3d64b65e72736c1603e16d08cadebac436f0a"
-)
-HLE_SYSTEM_PROMPT = (
-    "Your response should be in the following format:\n"
-    "Explanation: {your explanation for your answer choice}\n"
-    "Answer: {your chosen answer}\n"
-    "Confidence: {your confidence score between 0% and 100% for your answer}"
-)
-JUDGE_USER = (
-    "Reply with one JSON object and no other text. "
-    'The object must contain a boolean field "correct".\n'
-    "question:\n{question}\n\nresponse:\n{response}\n\ncorrect_answer:\n{correct_answer}\n"
 )
 SWE_TOOLS_SHA256 = "95c0546bbc92c4a6a9e6780ae825d78e05e2c436211603790502303b7f74fcf8"
 _SWE_MESSAGE_KEYS = {
@@ -405,12 +395,6 @@ def solver_rows_from_tasks(dataset_id, tasks):
     return rows
 
 
-def judge_prompt(question, response, correct_answer):
-    return JUDGE_USER.format(
-        question=question, response=response, correct_answer=correct_answer
-    )
-
-
 def judge_material(tasks):
     return [
         {
@@ -422,10 +406,15 @@ def judge_material(tasks):
     ]
 
 
-def build_judge_rows(cases, material, solver_records):
+def build_judge_rows(dataset_id, cases, material, solver_records):
     """Judge rows only where solver text exists. Skipped cases stay listed."""
+    grading = grader_identity(dataset_id)
     by_material = {row["case_id"]: row for row in material}
     by_record = {row["case_id"]: row for row in solver_records}
+    if len(by_material) != len(material) or len(by_record) != len(solver_records):
+        raise ValueError("duplicate case ID in judge material or solver records")
+    if set(by_record) - {case["case_id"] for case in cases}:
+        raise ValueError("solver records contain unknown cases")
     rows = []
     skipped = []
     for case in cases:
@@ -447,11 +436,21 @@ def build_judge_rows(cases, material, solver_records):
         rows.append(
             {
                 "case_id": case["case_id"],
+                "grading": grading,
+                "solver_record_sha256": (
+                    record["retained_record_sha256"]
+                    if "retained_record_sha256" in record
+                    else canonical_sha(record)
+                ),
                 "messages": [
                     {
                         "role": "user",
                         "content": judge_prompt(
-                            source["question"], text, source["answer"]
+                            dataset_id,
+                            case["track"],
+                            source["question"],
+                            text,
+                            source["answer"],
                         ),
                     }
                 ],

@@ -16,6 +16,7 @@ from scripts.benchmark.pujiang_standard.execute import (  # noqa: E402
     run_arm,
     tokenize_arm,
 )
+from scripts.benchmark.pujiang_standard.graders import grader_identity  # noqa: E402
 from scripts.benchmark.pujiang_standard.identity import (  # noqa: E402
     activation_from_log,
     arm_commands,
@@ -35,6 +36,10 @@ from scripts.benchmark.pujiang_standard.protocol import (  # noqa: E402
     STANDARD_ID,
     load_protocol,
     load_run_guide,
+)
+from scripts.benchmark.pujiang_standard.regrade import (  # noqa: E402
+    prepare_judge,
+    rescore_judge,
 )
 from scripts.benchmark.pujiang_standard.report import (  # noqa: E402
     campaign_report,
@@ -63,6 +68,8 @@ def parser():
             "judge",
             "tokenize",
             "report",
+            "prepare-judge",
+            "rescore",
         ),
     )
     p.add_argument("--protocol", type=Path)
@@ -86,6 +93,9 @@ def parser():
     p.add_argument("--preparation", type=Path)
     p.add_argument("--arm-root", type=Path)
     p.add_argument("--other-tokenize", type=Path)
+    p.add_argument("--solver-output", type=Path)
+    p.add_argument("--judge-material", type=Path)
+    p.add_argument("--judge-output", type=Path)
     return p
 
 
@@ -169,6 +179,9 @@ def _identity(args, pair_path):
         "server_env": config["server_env"],
         "physical_devices": list(physical_ids),
         "model_experiment": "not_executed",
+        "judge_graders": {
+            dataset: grader_identity(dataset) for dataset in ("hle", "frontier")
+        },
     }
 
 
@@ -176,6 +189,32 @@ def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
     try:
+        if args.action in ("prepare-judge", "rescore"):
+            if args.dataset not in ("hle", "frontier") or not args.output:
+                p.error(
+                    "prepare-judge/rescore require --dataset hle|frontier and --output"
+                )
+            bundle = _protocol(args, p)
+            if args.action == "prepare-judge":
+                if not args.solver_output or not args.judge_material:
+                    p.error(
+                        "prepare-judge requires --solver-output and --judge-material"
+                    )
+                result = prepare_judge(
+                    bundle,
+                    args.dataset,
+                    args.solver_output,
+                    args.judge_material,
+                    args.output,
+                )
+            else:
+                if not args.judge_output:
+                    p.error("rescore requires --judge-output")
+                result = rescore_judge(
+                    bundle, args.dataset, args.judge_output, args.output
+                )
+            print(json.dumps(result, indent=2))
+            return
         if args.action == "verify":
             bundle = _protocol(args, p)
             payload = {"standard_id": STANDARD_ID, "sha256": bundle["digest"]}

@@ -123,10 +123,16 @@ scripts/run_benchmark.sh run --protocol llm-workloads-and-benchmarks/website-pub
   --base-url http://127.0.0.1:18180 --served-model qwen35-eval \
   --inputs /path/to/hle.jsonl --output /path/to/hle-b1
 
+scripts/run_benchmark.sh prepare-judge \
+  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
+  --dataset hle --solver-output /path/to/hle-b1 \
+  --judge-material /path/to/inputs/hle-judge-material.jsonl \
+  --output /path/to/hle-b1-judge-ready
+
 scripts/run_benchmark.sh judge --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
   --scope full --dataset hle --arm b1 \
   --base-url http://127.0.0.1:18181 --served-model qwen35-eval \
-  --inputs /path/to/hle-judge.jsonl --output /path/to/hle-b1-judge
+  --inputs /path/to/hle-b1-judge-ready/inputs.jsonl --output /path/to/hle-b1-judge
 
 scripts/run_benchmark.sh report \
   --baseline /path/to/mmlu-b0 --candidate /path/to/mmlu-b1 \
@@ -137,12 +143,33 @@ For the full scope, repeat both arms for `mmlu`, `hle`, `frontier`, `swe` and `t
 
 Each output directory contains `plan.json`, `requests.jsonl` and `summary.json`. Throughput is successful output tokens divided by solver wall time, from the first submission to the last completion. TTFT ends at the first content token. TPOT is defined only when output length is greater than one token. The client record does not prove that compression ran.
 
-The effective-compute workload is still MMLU200 with at most 256 output tokens and three rounds per arm. That cap is below the compression gate, so keep it separate from this 8192-token quality run. The four acceptance targets, C8 and the 32K windows stay on [plan V2](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/docs/topic4-submission-v2-20261119.md). Label a quick result as MMLU200 only.
+The effective-compute workload uses MMLU200 with at most 256 output tokens and three rounds per arm. That cap is below the compression gate, so keep it separate from the 8192-token quality profile. The four acceptance targets, C8 and the 32K windows follow [plan V2](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/docs/topic4-submission-v2-20261119.md). Label a quick result as MMLU200 only.
 
 Judge inputs may contain only cases with valid solver answers, in frozen order. Duplicate, unknown, or reordered cases are rejected. Omitted cases remain in the full planned denominator as unfinished and unresolved. Both arms must succeed at `/tokenize`; empty records, failures, or known token-count mismatches cannot establish agreement.
 
+`prepare-judge` reads solver output and the reference-answer material produced by `prepare-inputs`, writing `inputs.jsonl`, skipped cases, and source hashes without model calls. Frontier uses `--dataset frontier` and `frontier-judge-material.jsonl`. `judge` validates the input grader identity before sending requests.
+
+| Dataset | Grading rule |
+| --- | --- |
+| HLE | Fixed prompt and `ExtractedAnswer` schema containing answer extraction, reasoning, `correct=yes/no`, integer confidence 0–100, and `strict=true`; `strict_json` validation requires normal termination. |
+| Frontier Olympiad | Fixed Olympiad prompt; extract the first complete `VERDICT: CORRECT/INCORRECT`. |
+| Frontier Research | Fixed Research prompt and 0–10 rubric; extract the first complete numeric `VERDICT`, with success at 7 points or above. |
+
+Grading definitions and source hashes are centralized in [`graders.py`](../../scripts/benchmark/pujiang_standard/graders.py), bound to reference commit `ceeff236d26e1922bc09448322defb7dcbf12b2d`. The module retains prompt provenance and CC BY 4.0 attribution. The HLE judge service must support the required structured output; Frontier uses the `mmlu_extract_first` extraction policy.
+
+Retained judge output with the same grader identity can be reparsed on CPU:
+
+```bash
+scripts/run_benchmark.sh rescore \
+  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
+  --dataset hle --judge-output /path/to/hle-b1-judge \
+  --output /path/to/hle-b1-rescored
+```
+
+`rescore` parses judge output with a matching grader identity without model calls. A missing or mismatched identity returns `rejudge_required` and requires another `judge` execution. `quality` is `null` when no valid quality result exists. Preparation, judge execution, and offline scoring record their own status; results use separate directories and retain input source hashes.
+
 For HLE, Frontier and both trace profiles, `tokenize` uses the same `enable_thinking=false` setting as generation so that the template suffix matches the actual request.
 
-MMLU extraction exactly follows `extract_answer` from the frozen `mmlu_pro_pyramidkv.py` (file SHA256 `c2237c69f848e2358abe71c68f54143b5c090a81bd4f7915088b19b8ae157801`). It accepts `answer is (B)` and preserves the original answer-is, Answer:, and final standalone A–J word fallback, including match order and case semantics. Standalone means a word boundary, not a separate line. Deterministic rescoring retains original responses and earlier scores, without regenerating or replacing tasks.
+MMLU extraction exactly follows `extract_answer` from the frozen `mmlu_pro_pyramidkv.py` (file SHA256 `c2237c69f848e2358abe71c68f54143b5c090a81bd4f7915088b19b8ae157801`). It accepts `answer is (B)` and preserves the original answer-is, Answer:, and final standalone A–J word fallback, including match order and case semantics. Standalone means a word boundary, not a separate line. Deterministic rescoring retains input responses and scoring records, without regenerating or replacing tasks.
 
-Both arms retain the host default graph execution, compilation and asynchronous scheduling; eager/synchronous fallback is no longer the default. `--gpu-memory-utilization 0.85` reserves graph-capture headroom. Recheck capacity on new hardware and freeze identical settings for both arms. The launcher applies the same scoped AOT-cache ABI bridge to each arm. Use actual runtime-visible indices for `ASCEND_RT_VISIBLE_DEVICES`. A local pair may separately declare `physical_devices: [6, 7]` for device-node evidence; verify the mapping instead of assuming physical and runtime indices match.
+Both arms use the host default graph execution, compilation and asynchronous scheduling. `--gpu-memory-utilization 0.85` reserves graph-capture headroom. Recheck capacity on new hardware and freeze identical settings for both arms. The launcher applies the same scoped AOT-cache ABI bridge to each arm. Use actual runtime-visible indices for `ASCEND_RT_VISIBLE_DEVICES`. A local pair may separately declare `physical_devices: [6, 7]` for device-node evidence; verify the mapping instead of assuming physical and runtime indices match.

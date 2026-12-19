@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from .graders import grader_identity
+
 
 def _change(candidate, baseline):
     if candidate is None or baseline is None or baseline == 0:
@@ -28,6 +30,10 @@ def pair_delta(baseline, candidate):
             raise ValueError(f"arms differ in {key}")
     if baseline.get("arm") != "b0" or candidate.get("arm") != "b1":
         raise ValueError("report expects baseline b0 and candidate b1")
+    if baseline.get("phase") == "judge":
+        expected = grader_identity(baseline["dataset"])
+        if any(s.get("grading") != expected for s in (baseline, candidate)):
+            raise ValueError("incompatible judge graders; rescore or rejudge first")
     b0 = _metric(baseline, "throughput")
     b1 = _metric(candidate, "throughput")
     comparable = (
@@ -112,9 +118,9 @@ def campaign_report(plan, guide, preparation, identity, arm_root=None):
             "mode": dataset["mode"],
             "b0": "not_executed",
             "b1": "not_executed",
-            "judge": "not_applicable"
-            if dataset["mode"] == "inference_only"
-            else "not_executed",
+            "judge": {"b0": "not_executed", "b1": "not_executed"}
+            if name in ("hle", "frontier")
+            else "not_applicable",
         }
         prepared = {
             item["dataset"]: item for item in (preparation or {}).get("datasets", [])
@@ -129,9 +135,16 @@ def campaign_report(plan, guide, preparation, identity, arm_root=None):
                 if summary.is_file():
                     entry[arm] = json.loads(summary.read_text(encoding="utf-8"))
                     any_executed = True
-            judge = arm_root / name / "judge" / "summary.json"
-            if judge.is_file():
-                entry["judge"] = json.loads(judge.read_text(encoding="utf-8"))
+            if name in ("hle", "frontier"):
+                for arm in ("b0", "b1"):
+                    judge = arm_root / name / (arm + "-judge") / "summary.json"
+                    if not judge.is_file():
+                        continue
+                    value = json.loads(judge.read_text(encoding="utf-8"))
+                    if value.get("grading") != grader_identity(name):
+                        value["quality"] = None
+                        value["quality_status"] = "rejudge_required"
+                    entry["judge"][arm] = value
         if isinstance(entry["b0"], dict) and isinstance(entry["b1"], dict):
             entry["delta"] = pair_delta(entry["b0"], entry["b1"])
         datasets[name] = entry

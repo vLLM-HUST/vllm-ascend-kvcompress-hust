@@ -1,7 +1,8 @@
-"""MMLU rule extraction. HLE and Frontier keep the judge output unchanged."""
+"""Frozen MMLU extraction and dataset-specific reference judge parsing."""
 
-import json
 import re
+
+from .graders import judge_grade
 
 
 # Frozen original scorer SHA256:
@@ -51,16 +52,10 @@ def score_mmlu(cases, records):
     }
 
 
-def judge_status(text):
-    """Classify a judge body. Unknown JSON stays unresolved rather than incorrect."""
-    if not text:
-        return "unresolved", None
+def judge_status(dataset_id, track, text, finish_reason):
+    """Invalid original-protocol grades remain unresolved in the full denominator."""
     try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        return "unresolved", None
-    if not isinstance(payload, dict) or "correct" not in payload:
-        return "unresolved", payload
-    if not isinstance(payload["correct"], bool):
-        return "unresolved", payload
+        payload = judge_grade(dataset_id, track, text, finish_reason)
+    except (ValueError, TypeError) as error:
+        return "unresolved", {"error": str(error)}
     return ("correct" if payload["correct"] else "incorrect"), payload

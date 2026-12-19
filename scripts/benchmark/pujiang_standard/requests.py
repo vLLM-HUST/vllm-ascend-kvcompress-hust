@@ -4,6 +4,8 @@ import hashlib
 import json
 import uuid
 
+from .graders import response_format
+
 
 def canonical_sha(value):
     payload = json.dumps(
@@ -38,8 +40,8 @@ def completion_body(
     return body
 
 
-def judge_body(generation, model, messages):
-    return {
+def judge_body(dataset_id, generation, model, messages):
+    body = {
         "model": model,
         "messages": messages,
         "max_tokens": generation["judge_max_tokens"],
@@ -49,6 +51,10 @@ def judge_body(generation, model, messages):
         "stream_options": {"include_usage": True},
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    schema = response_format(dataset_id)
+    if schema is not None:
+        body["response_format"] = schema
+    return body
 
 
 def restored_messages(dataset_id, case, record):

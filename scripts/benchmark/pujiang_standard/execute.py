@@ -11,6 +11,7 @@ from pathlib import Path
 from scripts.benchmark.common.io import write
 from scripts.benchmark.common.metrics import solver_metrics
 
+from .graders import grader_identity
 from .plan import dataset_plan
 from .requests import completion_body, judge_body, restored_messages
 from .scoring import judge_status, score_mmlu
@@ -132,7 +133,9 @@ def _one(
         messages = row.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ValueError(f"{case['case_id']}: judge messages are required")
-        body = judge_body(generation, model, messages)
+        if row.get("grading") != grader_identity(dataset_id):
+            raise ValueError("judge inputs lack the current frozen grader identity")
+        body = judge_body(dataset_id, generation, model, messages)
         tools_executed = False
     else:
         messages, tools = restored_messages(dataset_id, case, row)
@@ -172,6 +175,9 @@ def _one(
     }
     if phase == "solver" and row.get("answer") is not None:
         record["answer"] = row["answer"]
+    if phase == "judge":
+        record["grading"] = row["grading"]
+        record["solver_record_sha256"] = row.get("solver_record_sha256")
     for key in ("category", "track", "modality"):
         if key in case:
             record[key] = case[key]
@@ -236,10 +242,14 @@ def _summary(plan, dataset, arm, phase, records):
                 groups[key]["unresolved"] += 1
                 continue
             groups[key]["missing"] -= 1
-            status, _payload = judge_status(
-                record.get("text") if record.get("status") == "ok" else None
+            status, grade = judge_status(
+                dataset["id"],
+                case["track"],
+                record.get("text") if record.get("status") == "ok" else None,
+                record.get("finish_reason"),
             )
             record["judge_status"] = status
+            record["grade"] = grade
             if status == "correct":
                 correct += 1
                 groups[key]["correct"] += 1
@@ -249,7 +259,8 @@ def _summary(plan, dataset, arm, phase, records):
             else:
                 unresolved += 1
                 groups[key]["unresolved"] += 1
-        payload["quality_status"] = "judge_passed_through"
+        payload["quality_status"] = "reference_grader_scored"
+        payload["grading"] = grader_identity(dataset["id"])
         payload["quality"] = {
             "denominator": dataset["requests_per_arm"],
             "correct": correct,
@@ -301,6 +312,8 @@ def run_arm(
         if phase == "judge":
             if not isinstance(row.get("messages"), list) or not row["messages"]:
                 raise ValueError(f"{case['case_id']}: judge messages are required")
+            if row.get("grading") != grader_identity(dataset_id):
+                raise ValueError("unbound/incompatible judge inputs; use prepare-judge")
         else:
             restored_messages(dataset_id, case, row)
     url = base_url.rstrip("/") + "/v1/chat/completions"
@@ -333,11 +346,13 @@ def run_arm(
         "scope": scope,
         "dataset": dataset,
     }
+    if phase == "judge":
+        plan["grading"] = grader_identity(dataset_id)
     write(output / "plan.json", plan)
+    summary = _summary(plan, dataset, arm, phase, records)
     with (output / "requests.jsonl").open("x", encoding="utf-8") as stream:
         for record in records:
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    summary = _summary(plan, dataset, arm, phase, records)
     summary["standard_id"] = plan["standard_id"]
     summary["standard_sha256"] = plan["standard_sha256"]
     summary["scope"] = scope
