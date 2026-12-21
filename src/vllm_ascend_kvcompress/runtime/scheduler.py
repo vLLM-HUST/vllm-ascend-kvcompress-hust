@@ -68,6 +68,13 @@ class SchedulerDeferredRelease:
     remaining_outputs: int
 
 
+def _allocation_mapping(state: Any, request_id: str) -> Any:
+    """允许前向压缩方法在首次分配时就使用自己的长度换算。"""
+    if state is None:
+        return None
+    return state.active.get(request_id, getattr(state, "allocation", None))
+
+
 class SchedulerCompressionState:
     """在模型输出确认边界同步 worker 的压缩事务。"""
 
@@ -434,7 +441,7 @@ class SchedulerCompressionState:
         # 只对已有压缩锚点的请求减偏移，且只改全注意力 manager 收到的计数。
         # 宿主 Request 与 GDN/Mamba manager 仍使用原始语义计数。
         def physical(request_id: str, tokens: int) -> int:
-            active = self.active.get(request_id)
+            active = _allocation_mapping(self, request_id)
             return active.physical_tokens(tokens) if active else tokens
 
         original_count = getattr(cache_manager, "get_num_blocks_to_allocate", None)
@@ -746,7 +753,7 @@ def _install_coordinator_hooks(coordinator_cls: type[Any]) -> None:
         apply_admission_cap = values.get("apply_admission_cap", False)
         prefill_end = values.get("prefill_end")
         state = getattr(coordinator, _GROUP_LENGTH_STATE_ATTRIBUTE, None)
-        active = None if state is None else state.active.get(request_id)
+        active = _allocation_mapping(state, request_id)
         if state is None:
             return original_count(coordinator, *args, **kwargs)
         if active is None and all(
@@ -805,7 +812,7 @@ def _install_coordinator_hooks(coordinator_cls: type[Any]) -> None:
         num_encoder_tokens: int = 0,
     ) -> tuple[list[Any], ...]:
         state = getattr(coordinator, _GROUP_LENGTH_STATE_ATTRIBUTE, None)
-        active = None if state is None else state.active.get(request_id)
+        active = _allocation_mapping(state, request_id)
         if active is None:
             return original_allocate(
                 coordinator,
@@ -834,7 +841,7 @@ def _install_coordinator_hooks(coordinator_cls: type[Any]) -> None:
         num_prompt_tokens: int | None = None,
     ) -> None:
         state = getattr(coordinator, _GROUP_LENGTH_STATE_ATTRIBUTE, None)
-        active = None if state is None else state.active.get(request_id)
+        active = _allocation_mapping(state, request_id)
         if active is None:
             return original_remove(
                 coordinator,

@@ -56,6 +56,7 @@ class AscendKVCompressionProvider:
             self.vllm_config.parallel_config.tensor_parallel_size
         )
         self.attention_group_index = 0
+        self.attention_graph_mode: Any | None = None
         self.scheduler_block_size = int(self.vllm_config.cache_config.block_size)
         self.cache_block_size = KERNEL_CACHE_BLOCK_SIZE
         self.cache_blocks_per_scheduler_block = 1
@@ -462,8 +463,8 @@ class AscendKVCompressionProvider:
 
     def physical_positions_for_slot_mapping(
         self, positions: torch.Tensor
-    ) -> torch.Tensor:
-        """将写入映射到压缩后的物理槽位，同时保留 RoPE 语义位置。"""
+    ) -> torch.Tensor | None:
+        """返回物理槽位位置。自行写页的方法可返回 None 跳过宿主映射。"""
         if not self._has_active_rows:
             return positions
         # 例如语义位置 8192、累计删除 6144，则新 KV 写到物理位置 2048。

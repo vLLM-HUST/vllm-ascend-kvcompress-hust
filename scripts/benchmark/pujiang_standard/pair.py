@@ -22,7 +22,7 @@ def _flag(args, name):
     return int(value)
 
 
-def check_pair(config, scope):
+def check_pair(config, scope, *, required_concurrency=None):
     if config.get("standard_id") != STANDARD_ID:
         raise ValueError(f"pair config must pin {STANDARD_ID}")
     arms = config.get("arms") or {}
@@ -51,9 +51,14 @@ def check_pair(config, scope):
     ):
         raise ValueError("Qwen3.5-35B-A3B pair uses tensor-parallel-size 2")
     sequences = _flag(args, "--max-num-seqs")
-    needed = 200 if scope == "quick" or scope == "full" else 8
-    if scope == "full":
+    if required_concurrency is None:
+        if scope not in ("quick", "full"):
+            raise ValueError("standard pair scope must be quick or full")
         needed = 200
+    else:
+        if type(required_concurrency) is not int or required_concurrency <= 0:
+            raise ValueError("required_concurrency must be a positive integer")
+        needed = required_concurrency
     if sequences < needed:
         raise ValueError(
             f"--max-num-seqs {sequences} cannot admit the frozen concurrency {needed}"

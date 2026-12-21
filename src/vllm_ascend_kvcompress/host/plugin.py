@@ -239,6 +239,7 @@ def _install_runner_hooks(runner_cls: type[Any], selection: Any) -> None:
     def build_attention_metadata(runner: Any, *args: Any, **kwargs: Any) -> Any:
         provider = getattr(runner, RUNNER_PROVIDER_ATTRIBUTE, None)
         if provider is not None:
+            provider.attention_graph_mode = kwargs.get("cudagraph_runtime_mode")
             provider.apply_physical_attention_lengths()
         # full attention 在此之前切到物理长度；
         # GDN builder 通过上下文取回保存的语义长度。
@@ -485,6 +486,8 @@ def _install_slot_mapping_hook(block_table_cls: type[Any]) -> None:
         provider = getattr(block_table, RUNNER_PROVIDER_ATTRIBUTE, None)
         if provider is not None:
             positions = provider.physical_positions_for_slot_mapping(positions)
+            if positions is None:
+                return
         return original(block_table, num_reqs, query_start_loc, positions)
 
     setattr(block_table_cls, f"{marker}_original", original)

@@ -76,6 +76,11 @@ def test_concrete_slot_mapping_hook_applies_provider_once() -> None:
     )
     concrete.compute_slot_mapping(1, [0, 1], 300)
     assert concrete.arguments == (1, [0, 1], 128)
+    getattr(
+        concrete, plugin.RUNNER_PROVIDER_ATTRIBUTE
+    ).physical_positions_for_slot_mapping = lambda _: None
+    concrete.compute_slot_mapping(1, [0, 1], 301)
+    assert concrete.arguments == (1, [0, 1], 128)
     # 同一块表类型中的未绑定实例继续使用原始语义位置。
     plain = ConcreteBlockTable()
     plain.compute_slot_mapping(1, [0, 1], 300)

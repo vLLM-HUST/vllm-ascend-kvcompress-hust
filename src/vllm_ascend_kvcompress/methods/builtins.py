@@ -21,6 +21,14 @@ def _triattention_backend(
     return create_triattention_backend(options, vllm_config, model_shape)
 
 
+def _aoh_backend(
+    options: Mapping[str, Any], vllm_config: Any, model_shape: ModelShape
+) -> CompressionBackend:
+    from .aoh import create_aoh_backend
+
+    return create_aoh_backend(options, vllm_config, model_shape)
+
+
 def register_builtin_methods(registry: MethodRegistry) -> None:
     """
     向指定注册表登记内置方法，由 methods 包初始化时调用。
@@ -28,3 +36,4 @@ def register_builtin_methods(registry: MethodRegistry) -> None:
     新增内置方法在这里登记，通用注册表无需增加算法名分支。
     """
     registry.register("triattention", _triattention_backend)
+    registry.register("aoh", _aoh_backend)
