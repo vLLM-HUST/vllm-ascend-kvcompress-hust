@@ -1,19 +1,25 @@
 # 故障排查
 
-[English](troubleshooting.md) | 简体中文 | [用户指南](README.zh.md)
+[English](troubleshooting.md) | 简体中文 | [使用指南](README.zh.md)
 
 | 现象 | 检查与处理 |
 | --- | --- |
-| `extension validate` 或 `extension check` 拒绝宿主 | 对照[已验证版本线](installation.zh.md)检查 vLLM、vLLM-Ascend、Manager、Python 和 Triton-Ascend。安装匹配的宿主栈，不要绕过 manifest。 |
-| Qwen3.5 worker 无法导入 `fla_npu` | 按宿主版本安装与 NPU 架构匹配的 FLA NPU 产物，校验哈希，并在服务环境测试 `import fla_npu.ops.ascendc`。 |
-| 插件已安装但未启用 | 检查 `extension status` 与 `extension check`；用 `vllm-hust-ext run --` 启动；限制插件发现时设置 `VLLM_PLUGINS=ascend,ascend_kvcompress`。切换状态后重启。 |
-| 启动时报预算与页不对齐 | 查看实际全注意力页大小。预算须同时被该页大小和 128 整除；仓库中的 Qwen3.5 示例在 1152 页采用 4608。8192 可用于 2048 页对齐，但缺少配对性能证据。 |
-| 校准无法加载模型或写文件 | 检查模型与 tokenizer 路径、revision、可见 NPU、目录权限和 `calibration_local_files_only`。Qwen3.5 BF16 需两张卡。 |
-| 现有统计文件被拒绝 | 检查模型/权重绑定与文件完整性；为目标模型在新路径生成文件，不要复用不匹配的 `.pt`。 |
-| 服务可用但没有压缩 commit | 确认插件已启用、上下文超过 `kv_budget + recompute_window`，且请求的 `max_tokens` 达到最少输出门槛。核对同一请求 ID 的 scheduler 与 worker 日志。 |
-| NPU 显存不足 | 调低服务 KV 内存配额或并发，清理占卡的其他模型进程，并确认服务权重加载前临时校准模型已释放。 |
-| 某个功能组合启动时被拒绝 | 查看[冲突矩阵](../../README.zh.md#冲突矩阵)。先使用简单服务配置，再逐项开启前缀缓存、异步调度或 MTP2。 |
+| Manager 校验或启用失败 | 核对宿主解释器和[安装方式](installation.zh.md)。启用后用扩展 ID 执行 `extension status` 与 `extension check`。 |
+| 缺少 `fla_npu` 或昇腾动态库 | 检查[固定 wheel、SDK 路径与启动器](../development/environment-installation.zh.md)。设备可用时在同一环境测试 `import fla_npu.ops.ascendc`。 |
+| 缺少 `triton.backends.ascend` 或 `cann_get_soc_name` 失败 | 缺少模块时使用源码启动器并核查 `triton.__file__`。若模块已加载但无法识别芯片架构，检查驱动与设备分配。 |
+| 插件似乎未启用 | 核对[启用方式](configuration.zh.md)、`VLLM_PLUGINS` 和可能覆盖 Manager 的直接配置。修改后重启。B1 启动器需要已存在的文件。 |
+| 启动时拒绝缓存布局 | 检查实际注意力页、预算对齐、KV 类型、TP 整除条件及[模型约束](../design/qwen3.5-35b-a3b-adaptation.zh.md)。 |
+| 设备显存不足 | 核对分配的设备和其他进程，调低并发或 KV 显存预留，检查校准模型的设备分配。 |
 
-报告问题时保留完整启动错误和 `extension check` 输出，附宿主及包版本、模型
-revision、去除敏感信息后的配置和首个失败请求。运行边界见
-[设计说明](../design/methods.zh.md)。
+## TriAttention
+
+- **统计缺失或被拒绝。** 检查路径、写权限、revision、本地加载选项和多卡所需的 Accelerate。对照[产物元数据](../development/calibration-artifacts.zh.md)，为实际 checkpoint 在新路径重新生成。
+- **没有提交。** 核对请求输出上限、预填充是否完成、物理长度及空闲目标块。投机解码有额外限制。调度器提交后请求还需继续执行，worker 才有机会确认。
+
+## AoH
+
+- **分头表不匹配。** 检查工作目录与四份[分类文件](calibration.zh.md)。针对本地权重重新生成整套文件。
+- **图执行或均衡失败。** 关闭前缀缓存与投机解码，核对 TP 和投影限制。可关闭均衡，用 eager 模式运行 `reference` 对照。
+- **未观察到可见 KV 减少。** 核查局部头数量、窗口比例、请求长度和[性能采样](serving.zh.md)覆盖的 rank。整图重放会跳过 Python 逐层计时。
+
+报告问题时提供首个错误、宿主和插件版本、模型 revision、脱敏配置及相关日志。移除凭据和私有输入。

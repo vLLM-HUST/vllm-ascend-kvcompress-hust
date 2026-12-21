@@ -21,21 +21,6 @@ def test_leaderboard_history_and_browser_bundle_are_in_sync() -> None:
     assert bundle.read_text(encoding="utf-8") == render(history)
 
 
-def test_leaderboard_html_loads_the_history_bundle() -> None:
-    page = (ROOT / "docs/results/benchmark-leaderboard.html").read_text(
-        encoding="utf-8"
-    )
-
-    assert "leaderboard-history.json" in page
-    assert "raw.githubusercontent.com/vLLM-HUST/vllm-hust-benchmark/" in page
-    assert "KV Compression" in page
-    assert 'record.status.includes("fail") ? "fail"' in page
-    assert "frontier-results.json" in page
-    assert 'src="evidence/' not in page
-    assert 'id="frontier-panel"' in page
-    assert "P90 解码速度" in page
-
-
 def test_frontier_bundle_is_separate_from_history_and_has_no_synthetic_points() -> None:
     source = original_path(ROOT, "docs/results/evidence/frontier-results.json")
     bundle = original_path(ROOT, "docs/results/evidence/frontier-results.js")

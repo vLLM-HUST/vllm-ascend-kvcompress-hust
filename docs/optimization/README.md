@@ -1,14 +1,9 @@
 # Optimization records
 
-English | [简体中文](README.zh.md) | [Documentation map](../README.md)
+English | [简体中文](README.zh.md) | [Documentation](../README.md)
 
-Keep dated optimization records here. Each record identifies the implementation,
-frozen workload and host, candidate configurations, correctness checks,
-positive and negative measurements, and limits of the conclusion. The
-applicable [benchmark protocols](../benchmark/README.md) define how to
-measure; [results and evidence](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md) hold aggregate outcomes
-and report hashes. General design belongs in [design](../design/methods.md).
+These notes preserve the design rationale for a specific workload and link to its original measurements. Use [method architecture](../design/methods.md) for current behavior and [evaluation procedures](../benchmark/README.md) for a new comparison.
 
-| Date | Record |
-| --- | --- |
-| 2026-10-17 | [TriAttention TP score batching and SWE configuration search](triattention-tp-score-batching-20261017.md) |
+- [2026-10-17 · TriAttention TP score batching and SWE configuration search](triattention-tp-score-batching-20261017.md)
+
+Keep measurements, failures and limitations together in the [evidence repository](../usage/benchmark-originals.md). Preserve historical arm labels and host identities.

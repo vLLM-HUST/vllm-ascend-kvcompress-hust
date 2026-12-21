@@ -2,50 +2,27 @@
 
 English | [简体中文](installation.zh.md) | [User guide](README.md)
 
-## Prerequisites
+Choose one installation route. Both require a working Ascend host, drivers and model files. For the Qwen3.5-35B-A3B BF16 examples, provision two suitable NPUs.
 
-Prepare an Ascend host with its matching CANN, ATB, torch-npu, Triton-Ascend,
-vLLM-HUST, and vLLM-Ascend-HUST versions. Provision that stack as a tested
-unit. The matched source line documented by this repository uses vLLM-HUST
-`>=0.29.1.post1.dev0,<0.30` and vLLM-Ascend-HUST
-`>=0.25.1rc2.dev0,<0.26`, with Triton-Ascend 3.6. The exact legacy
-Frontier pair has a separate narrow allowance; arbitrary older or newer
-hosts are not supported. See the [compatibility table](../../README.md#compatibility)
-and [environment details](../development/environment-installation.md).
+## Develop from source
 
-Use Python `>=3.10,<3.15`. For Qwen3.5-35B-A3B in BF16, provide two
-Ascend NPUs and enough memory for both model and KV cache. Make the model and
-tokenizer accessible to the service account. Check the host before installing:
+Follow the [environment guide](../development/environment-installation.md) from the repository root. The installer creates an overlay on a prebuilt HUST base, installs the manager and this checkout in editable mode, and checks the [host lock](../../requirements/ascend-host.json). Use `scripts/set_env.sh run b0 -- COMMAND` for setup commands with the plugin off. Skip the wheel installation below.
+
+## Install a released wheel
+
+In the host Python environment, install a compatible Extension Manager (`>=0.3,<0.4`). Set `MANAGER_WHEEL` to the local wheel from a trusted source such as the [pinned release](https://github.com/vLLM-HUST/extension-manager/releases/tag/v0.3.0). Set `KVCOMPRESS_PLUGIN_VERSION` to a published version matching that host. The wheel leaves the hardware stack to the host.
 
 ```bash
-python -m pip show vllm vllm-ascend torch torch-npu triton-ascend
-python -m pip check
-npu-smi info
+python -m pip install "$MANAGER_WHEEL"
+python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION:?}"
 ```
 
-The Qwen3.5 Gated-DeltaNet path also imports `fla_npu`. Install the
-architecture-matched FLA NPU artifact pinned by your vLLM-Ascend-HUST host
-release; its import name is not a standalone `fla-npu` package on PyPI.
-Verify `python -c 'import fla_npu.ops.ascendc'` in the serving environment.
+## Check the installation
 
-## Install the manager and plugin
-
-Install Extension Manager `>=0.3,<0.4` from the approved package source or
-its [source repository](https://github.com/vLLM-HUST/extension-manager)
-into the **same Python environment** as the host. Set
-`KVCOMPRESS_PLUGIN_VERSION` to a published version compatible with that host;
-then install it without re-resolving the hardware stack:
+Run in the selected environment. For the source overlay, prefix the command with `scripts/set_env.sh run b0 --`.
 
 ```bash
-python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION}"
 vllm-hust-ext extension validate org.vllm-hust.ascend-kvcompress
 ```
 
-`validate` checks the installed extension manifest. Run the stricter
-`extension check` after configuring and enabling the extension. A version
-error means the host and plugin do not form a supported combination; install
-a matched host stack before retrying. For an editable source install, use
-`python -m pip install --no-deps -e .` in this repository after the host
-environment is ready.
-
-Continue with [configuration](configuration.md).
+The [manifest](../../src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json) declares discovery and host constraints. Validation checks that declaration. The runtime also checks host internals, model layout and caches. For multi-device TriAttention calibration, provision the `calibration` extra described in [environment setup](../development/environment-installation.md). Continue to [configuration](configuration.md).
