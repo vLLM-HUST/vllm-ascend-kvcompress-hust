@@ -2,20 +2,17 @@
 
 English | [简体中文](version-history.zh.md) | [Project overview](../../README.md)
 
-This page records implementation changes by plugin version.
+The [package version](../../pyproject.toml) identifies this source tree. Verify released artifacts separately. Use [method architecture](../design/methods.md) for the current API.
+
+## Unreleased changes
+
+- Add experimental [AoH dynamic windows](../design/methods.md#aoh-dynamic-window) and the [custom regression profile](../benchmark/custom.md).
 
 ## v0.11.0
 
-- Separate compression backends, shared runtime state, Ascend host integration
-  and legacy extension adapters.
-- Use the pinned HUST source base with the [one-command environment installer](environment-installation.md)
-  for the persistent `kvcompress-host` overlay shared across plugin releases.
-- The evaluation entry follows frozen protocol [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json).
-  `scripts/run_benchmark.sh` reads the fixed manifests. B0 disables the plugin
-  and B1 enables it on the same host. SWE and Terminal replay public traces.
-  See [evaluations](../benchmark/README.md).
-
-To be released
+- Separate method backends, shared runtime state, host integration and legacy adapters.
+- Reuse a [pinned HUST overlay](environment-installation.md) across plugin versions.
+- Adopt [Pujiang five-dataset evaluation](../benchmark/pujiang-standard.md) with a same-host plugin-off/on comparison and replay of public SWE and Terminal inputs.
 
 ## v0.10.0
 

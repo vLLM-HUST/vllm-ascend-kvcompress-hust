@@ -1,22 +1,10 @@
-# Pujiang-specified five datasets
+# Pujiang standard evaluation
 
-[简体中文](pujiang-standard.zh.md) | English | [Evaluations](README.md)
+English | [简体中文](pujiang-standard.zh.md) | [Evaluations](README.md)
 
-Follow the instructions in the [protocol](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json) and the [run guide](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-run-guide-v1.json) to execute.
+This procedure implements [five-datasets-20261113-v1](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json) and its [run guide](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-run-guide-v1.json). The [CLI](../../scripts/benchmark/pujiang_standard/cli.py) drives an existing service. The [protocol loader](../../scripts/benchmark/pujiang_standard/protocol.py) checks the hashes of the protocol and run guide. Use [custom evaluation](custom.md) for the smaller mixed regression workload.
 
-B0 and B1 share the host in `requirements/ascend-host.json`, the same Qwen3.5-35B-A3B BF16 weights, two Ascend 910B2 cards and TP=2. Only B1 reads the plugin configuration. The vLLM 0.18.0 baseline in [topic-4 plan V2](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/docs/topic4-submission-v2-20261119.md) is a separate submission identity.
-
-## Scope
-
-The protocol directory contains task identity and checksums. Restore questions, answers and raw conversations under their own terms. Run [`verify.py`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/verify.py) in that directory, then:
-
-```bash
-scripts/run_benchmark.sh verify --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1
-scripts/run_benchmark.sh plan --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --scope full --output /path/to/plan.json
-```
-
-`--scope quick` writes MMLU200 only. `--scope full` writes all five profiles. Full is not the upstream datasets in full.
+## Workload and comparison
 
 | Dataset | Fixed tasks | Requests per arm | Output cap | Concurrency | Temperature / seed |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -26,150 +14,148 @@ scripts/run_benchmark.sh plan --protocol llm-workloads-and-benchmarks/website-pu
 | SWE public traces | 32 tasks | 64 | 2048 | 8 | 0 / 17 |
 | Terminal public traces | 32 tasks | 48 | 2048 | 8 | 0 / 17 |
 
-HLE strata are Gold text 64, Gold image 10, Revision text 113 and Revision image 13. Frontier is Olympiad 100 plus Research 60. Traces keep the first and last eligible request per task and do not duplicate a single request.
+`quick` selects only MMLU200. `full` selects all five frozen profiles. HLE includes Gold text/image (64/10) and Revision text/image (113/13). Frontier includes 100 Olympiad and 60 Research questions. SWE and Terminal replay the first and last eligible requests per task without duplicating single requests.
 
-The MMLU source is [TIGER-Lab/MMLU-Pro](https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro/tree/b189ec765aa7ed75c8acfea42df31fdae71f97be) at revision `b189ec765aa7ed75c8acfea42df31fdae71f97be`. The first case id is `mmlu-pro-02804`. Request seed 0 is not a sampling seed. The runner does not set `enable_thinking`, and the UTF-8 SHA256 of the prompt must equal `prompt_sha256`. Scoring extracts `answer is`, then `Answer:`, then the final standalone A–J word. Missing, out-of-range, failed and unreturned answers are incorrect. The denominator stays 200. Length stops are counted separately and still use the same extractor.
+Use Qwen3.5-35B-A3B BF16, TP=2 and two allocated Ascend 910B2 devices. Both arms use identical [server arguments](../../examples/benchmark/pair.json), prefix caching off and host defaults for graph execution and asynchronous scheduling. A 32,768-token context fits the longest allowed trace plus output. A longer solver input that cannot fit its full output budget counts as a failure.
 
-## Environment and arms
+Keep the frozen request budgets unchanged. The separate 256-token MMLU effective-compute workload falls below the Qwen3.5 example’s output threshold. Do not combine it with the 8,192-token quality run.
 
-Install the host with the [environment guide](../development/environment-installation.md). Point `stats_path` in `examples/qwen3.5-35b-a3b-triattention.json` at a writable absolute path. The current example can compress after prefill is complete when physical KV length reaches `kv_budget + recompute_window` (4608+1024) and request `max_tokens` is at least 2048; ordinary decode growth may trigger initial compression. Every formal cap in the five profiles clears that output gate. Compression still requires a scheduler commit and a worker acknowledgement in the B1 log.
+## 1. Verify and plan
+
+Run Bash from the plugin root. The examples assume a sibling protocol checkout. Keep the variables for later steps and choose a new run ID for each attempt. To run only MMLU, change `SCOPE` to `quick`, use only `mmlu` in the loops and skip judging.
 
 ```bash
-scripts/set_env.sh install b1
+DATA=../llm-workloads-and-benchmarks/website-publication/data
+P="$DATA/dataset-standard-v1"
+G="$DATA/dataset-run-guide-v1.json"
+BENCH=scripts/run_benchmark.sh
+SCOPE=full
+ID=pujiang-run-01
+ROOT=../.benchmarks/pujiang
+WORK="$ROOT/$ID"
+INPUTS="$WORK/inputs"
+OUT="../.benchmarks/results/$ID"
+MODEL=/path/to/Qwen3.5-35B-A3B
+STATS=/path/to/qwen35-stats.pt
+(cd "$P" && python3 verify.py)
+"$BENCH" verify --protocol "$P" --run-guide "$G"
+"$BENCH" plan --protocol "$P" --scope "$SCOPE" --output "$WORK/plan.json"
+```
+
+## 2. Prepare inputs
+
+Obtain authorized source files separately. Match the layout in [_pujiang_paths](../../scripts/benchmark/pujiang_standard/inputs.py) under `ROOT`. MMLU needs test and validation Parquet plus the reference instruction. HLE needs Gold and Revision JSONL, Frontier needs Olympiad and Research JSONL. Use `KVCOMPRESS_BENCH_PYTHON` to select an interpreter with PyArrow without changing the locked host. The script restores public trajectories under `public-agent-traces/` and checks sizes and hashes.
+
+```bash
+"$BENCH" prepare-inputs --protocol "$P" --scope "$SCOPE" \
+  --pujiang-root "$ROOT" --output "$INPUTS"
+```
+
+Use a new output directory. Check `manifest.json` for `preparation_status=passed`, one ordered JSONL per dataset and judge material for HLE and Frontier. For `partial` or `missing_source`, restore missing sources and prepare again before reporting the full scope. Never invent or truncate requests.
+
+## 3. Freeze the pair
+
+Use the [host environment](../development/environment-installation.md) and [prebuilt TriAttention statistics](../usage/calibration.md). The example uses runtime IDs `0,1`. If needed, copy the pair template and adjust `server_env`, optional `physical_devices` and the B1 configuration path before freezing. Relative plugin paths resolve from the pair file.
+
+```bash
 scripts/set_env.sh check b1
-scripts/set_env.sh check b0
-scripts/run_benchmark.sh check-pair \
-  --config examples/benchmark/pair.json --scope full
-```
-
-The model path in `examples/benchmark/pair.json` is a placeholder. Replace it with the real weights and two free physical cards before serving. Both arms use the same `server_args`: TP=2, BF16, `--max-num-seqs 200`, `--max-model-len 32768`, and `--no-enable-prefix-caching`. 32768 covers a 16384-token trace plus 2048 output tokens. If an HLE or Frontier prompt plus 16384 output tokens does not fit, keep the failed request. The long-context target needs at least 49408 and is not this pair.
-
-B0:
-
-```bash
-scripts/set_env.sh run b0 -- python scripts/env/benchmark_host.py \
-  -m vllm.entrypoints.cli.main serve /path/to/Qwen3.5-35B-A3B \
-  --served-model-name qwen35-eval --port 18180 \
-  --tensor-parallel-size 2 --dtype bfloat16 --block-size 128 \
-  --max-model-len 32768 --max-num-seqs 200 \
-  --no-enable-prefix-caching --gpu-memory-utilization 0.85
-```
-
-Prefix the same command with the config for B1. `set_env.sh run b1` enables the plugin. B0 disables it.
-
-```bash
-VLLM_ASCEND_KVCOMPRESS_CONFIG=/absolute/path/qwen3.5-35b-a3b-triattention.json \
-  scripts/set_env.sh run b1 -- python scripts/env/benchmark_host.py \
-  -m vllm.entrypoints.cli.main serve /path/to/Qwen3.5-35B-A3B \
-  --served-model-name qwen35-eval --port 18180 \
-  --tensor-parallel-size 2 --dtype bfloat16 --block-size 128 \
-  --max-model-len 32768 --max-num-seqs 200 \
-  --no-enable-prefix-caching --gpu-memory-utilization 0.85
-```
-
-Finish one arm before starting the other.
-
-## Inputs
-
-One JSONL per dataset. Row order matches the `case_id` list in the plan.
-
-MMLU rows carry `prompt` and `answer`. The runner sends that text as one user message.
-
-HLE and Frontier solver rows carry `messages` and `task_sha256`. Put images in the messages. Thinking is off and retries are 0. The judge uses a second JSONL whose `messages` come from the grader, with an 8192 output cap. Run the judge with the plugin off. A judge body counts as correct or incorrect only when it is JSON with a boolean `correct`. Any other body stays unresolved. Judge traffic is outside solver throughput.
-
-Trace rows carry `body`. The canonical JSON SHA256 of `body` must equal `source_body_sha256`. Canonical JSON uses `sort_keys`, `ensure_ascii=false` and separators `(',', ':')`. The runner sends `messages` and `tools` from that body with `tool_choice=none`, a fresh `cache_salt` and `enable_thinking=false`. It does not execute tools. The trace profile pins tokenizer file hashes, not the Transformers package version. The host lock records Transformers 5.18.0 while the profile records 5.14.1. Matching files still do not replace both arms' `/tokenize` token-id hashes. Stop and open a new profile when the files or the two arms' token ids differ. The protocol artifacts do not contain a per-request token-id hash.
-
-## Preparation
-
-`verify` also accepts `--run-guide`. The run guide SHA256 must be `1f8305a89b44fd82fe5cf44be6a930fd33ef537cb8630dc1646f9a7fec68781e`. Timings in that guide belong to reference engine r6. The report keeps them as historical reference, not as this plugin's scores.
-
-MMLU preparation needs `pyarrow` in the current interpreter. Do not install it into the locked host for this. Point `KVCOMPRESS_BENCH_PYTHON` at an interpreter that already has it. HLE and Frontier bind restored source rows by frozen `case_id` and do not resample. SWE and Terminal restore the published files listed in the protocol into `{pujiang-root}/public-agent-traces/`, check file size and SHA256, then check each request-body hash. A failed download or a changed cache stays `missing_source`. The binder does not invent or shorten requests.
-
-```bash
-scripts/run_benchmark.sh verify \
-  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --run-guide llm-workloads-and-benchmarks/website-publication/data/dataset-run-guide-v1.json
-scripts/run_benchmark.sh prepare-inputs \
-  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --scope full --pujiang-root ../.benchmarks/pujiang \
-  --output ../.benchmarks/pujiang/five-datasets-20261113-v1/inputs
-scripts/run_benchmark.sh freeze \
-  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --run-guide llm-workloads-and-benchmarks/website-publication/data/dataset-run-guide-v1.json \
-  --scope full \
+"$BENCH" freeze --protocol "$P" --run-guide "$G" --scope "$SCOPE" \
   --example-pair examples/benchmark/pair.json \
-  --model-path /path/to/Qwen3.5-35B-A3B \
-  --stats-path /path/to/qwen3.5-35b-a3b-stats-v3.pt \
-  --preparation ../.benchmarks/pujiang/five-datasets-20261113-v1/inputs/manifest.json \
-  --output ../.benchmarks/pujiang/five-datasets-20261113-v1/readiness.json
+  --model-path "$MODEL" --stats-path "$STATS" \
+  --preparation "$INPUTS/manifest.json" --output "$WORK/frozen.json"
+PAIR="$WORK/frozen-pair/pair.json"
+"$BENCH" check-pair --config "$PAIR" --scope "$SCOPE"
 ```
 
-`examples/benchmark/pair.json` stays a placeholder template. `freeze` writes the model path and calibration file into a local pair next to the result file and does not edit the repository example. Device ids in that local pair are the planned assignment, not proof that those devices are free.
+Inspect `frozen.json` for tokenizer hashes, activation settings, hardware and launch commands. Verify runtime-to-physical device mapping independently. `check-pair` checks configuration, leaving device availability and actual execution to the operator.
 
-B0 and B1 use the same server arguments. `set_env.sh run` is the only difference: B0 sets `VLLM_ASCEND_KVCOMPRESS_ENABLED=0` and `VLLM_PLUGINS=ascend`; B1 also selects the plugin entry and `VLLM_ASCEND_KVCOMPRESS_CONFIG`. A present config file, a successful install, or HTTP 200 does not show that compression ran. The log must contain both `KV compression scheduler commit` and `KV compression worker commit acknowledged`. Scheduler or cache bind alone is loaded, not triggered.
+## 4. Launch and compare token IDs
 
-`tokenize` calls `/tokenize` and compares the arms' token-id hashes. It does not generate. Continuous 4K/16K C8 (60 second warmup, 300 second measured window, concurrency 8) and topic-4 targets 4.1–4.4 stay outside these five profiles. The report leaves them not executed or not measured. A quick check does not replace the five profiles.
-
-## Run and report
+In a server terminal, set the same variables without rerunning the file creation steps. Run the launch command recorded for the chosen arm, including `server_env` and the arm's environment. The following function reads those values from the freeze report. Use only a report you generated and reviewed, since it supplies the command to execute. Start B0 first. Wait for readiness, save the logs and stop the service before switching arms.
 
 ```bash
-scripts/run_benchmark.sh run --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --scope quick --dataset mmlu --arm b0 \
-  --base-url http://127.0.0.1:18180 --served-model qwen35-eval \
-  --inputs /path/to/mmlu.jsonl --output /path/to/mmlu-b0
-
-scripts/run_benchmark.sh run --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --scope full --dataset hle --arm b1 \
-  --base-url http://127.0.0.1:18180 --served-model qwen35-eval \
-  --inputs /path/to/hle.jsonl --output /path/to/hle-b1
-
-scripts/run_benchmark.sh prepare-judge \
-  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --dataset hle --solver-output /path/to/hle-b1 \
-  --judge-material /path/to/inputs/hle-judge-material.jsonl \
-  --output /path/to/hle-b1-judge-ready
-
-scripts/run_benchmark.sh judge --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --scope full --dataset hle --arm b1 \
-  --base-url http://127.0.0.1:18181 --served-model qwen35-eval \
-  --inputs /path/to/hle-b1-judge-ready/inputs.jsonl --output /path/to/hle-b1-judge
-
-scripts/run_benchmark.sh report \
-  --baseline /path/to/mmlu-b0 --candidate /path/to/mmlu-b1 \
-  --output /path/to/mmlu-comparison.json
+mkdir -p "$OUT"
+launch_arm() {
+  python3 - "$WORK/frozen.json" "$1" <<'PYTHON'
+import json, os, sys
+from pathlib import Path
+identity = json.loads(Path(sys.argv[1]).read_text())["identity"]
+arm = identity["commands"][sys.argv[2]]
+env = {**os.environ, **identity["server_env"], **arm["env"]}
+os.execvpe(arm["launcher"][0], arm["launcher"], env)
+PYTHON
+}
+launch_arm b0 2>&1 | tee "$OUT/b0.log"
 ```
 
-For the full scope, repeat both arms for `mmlu`, `hle`, `frontier`, `swe` and `terminal`. Finish both HLE or Frontier solver arms before judging on a plugin-off server. Trace `quality_status` is `not_measured`.
+In a client terminal with the same variables, verify B0 first. Switch the server to `launch_arm b1 2>&1 | tee "$OUT/b1.log"` and repeat the loop with `ARM=b1`. Match the URL and served name to the local pair. Check each B0 summary for all cases successful and zero count mismatches. Require `match=true` in each B1 `agreement.json` before generation. Comparing tokenizer files alone cannot establish token-ID agreement.
 
-Each output directory contains `plan.json`, `requests.jsonl` and `summary.json`. Throughput is successful output tokens divided by solver wall time, from the first submission to the last completion. TTFT ends at the first content token. TPOT is defined only when output length is greater than one token. The client record does not prove that compression ran.
+```bash
+URL=http://127.0.0.1:18180
+NAME=qwen35-eval
+ARM=b0
+for DS in mmlu hle frontier swe terminal; do
+  EXTRA=()
+  if [[ "$ARM" == b1 ]]; then
+    EXTRA=(--other-tokenize "$OUT/$DS/b0-tokenize/tokenize.jsonl")
+  fi
+  "$BENCH" tokenize --protocol "$P" --dataset "$DS" --model-path "$MODEL" \
+    --base-url "$URL" --served-model "$NAME" --inputs "$INPUTS/$DS.jsonl" \
+    --output "$OUT/$DS/$ARM-tokenize" "${EXTRA[@]}"
+done
+```
 
-The effective-compute workload uses MMLU200 with at most 256 output tokens and three rounds per arm. That cap is below the compression gate, so keep it separate from the 8192-token quality profile. The four acceptance targets, C8 and the 32K windows follow [plan V2](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/docs/topic4-submission-v2-20261119.md). Label a quick result as MMLU200 only.
+## 5. Run solvers and judges
 
-Judge inputs may contain only cases with valid solver answers, in frozen order. Duplicate, unknown, or reordered cases are rejected. Omitted cases remain in the full planned denominator as unfinished and unresolved. Both arms must succeed at `/tokenize`; empty records, failures, or known token-count mismatches cannot establish agreement.
+Run this loop once per serving arm, setting `ARM` to match the running server. After token verification run with `ARM=b1`. Stop B1, run `launch_arm b0 2>&1 | tee "$OUT/b0-solver.log"` in the server terminal, then repeat the loop with `ARM=b0` before judging. MMLU leaves the thinking option unset. Other datasets use `enable_thinking=false`. Trace requests carry the original messages and tools with `tool_choice=none` and a fresh cache salt.
 
-`prepare-judge` reads solver output and the reference-answer material produced by `prepare-inputs`, writing `inputs.jsonl`, skipped cases, and source hashes without model calls. Frontier uses `--dataset frontier` and `frontier-judge-material.jsonl`. `judge` validates the input grader identity before sending requests.
+```bash
+for DS in mmlu hle frontier swe terminal; do
+  "$BENCH" run --protocol "$P" --scope "$SCOPE" --dataset "$DS" --arm "$ARM" \
+    --base-url "$URL" --served-model "$NAME" --inputs "$INPUTS/$DS.jsonl" \
+    --output "$OUT/$DS/$ARM"
+done
+```
 
-| Dataset | Grading rule |
+Keep the B0 service running. During judging `--arm` identifies the **source solver**. `prepare-judge` builds the ordered subset with usable answers locally. `judge` sends it to B0.
+
+```bash
+for DS in hle frontier; do
+  for ARM in b0 b1; do
+    "$BENCH" prepare-judge --protocol "$P" --dataset "$DS" \
+      --solver-output "$OUT/$DS/$ARM" --judge-material "$INPUTS/$DS-judge-material.jsonl" \
+      --output "$OUT/$DS/$ARM-ready"
+    "$BENCH" judge --protocol "$P" --scope "$SCOPE" --dataset "$DS" --arm "$ARM" \
+      --base-url "$URL" --served-model "$NAME" --inputs "$OUT/$DS/$ARM-ready/inputs.jsonl" \
+      --output "$OUT/$DS/$ARM-judge"
+  done
+done
+```
+
+| Dataset | Grading |
 | --- | --- |
-| HLE | Fixed prompt and `ExtractedAnswer` schema containing answer extraction, reasoning, `correct=yes/no`, integer confidence 0–100, and `strict=true`; `strict_json` validation requires normal termination. |
-| Frontier Olympiad | Fixed Olympiad prompt; extract the first complete `VERDICT: CORRECT/INCORRECT`. |
-| Frontier Research | Fixed Research prompt and 0–10 rubric; extract the first complete numeric `VERDICT`, with success at 7 points or above. |
+| MMLU-Pro | [Extract](../../scripts/benchmark/pujiang_standard/scoring.py) the answer using the frozen `answer is`, `Answer:` and final standalone A–J rules in order. Missing, invalid and failed answers count against 200. Record truncation separately. |
+| HLE | Require normal completion and strict JSON with extracted answer, reasoning, `correct` equal to `"yes"` or `"no"`, integer confidence 0–100 and `strict=true`. |
+| Frontier | Read the first complete `VERDICT`. Olympiad accepts `CORRECT` or `INCORRECT`. Research accepts a score from 0 to 10, passing at 7. |
+| SWE / Terminal | Inference replay only. No tools are executed. Task quality is `not_measured`. |
 
-Grading definitions and source hashes are centralized in [`graders.py`](../../scripts/benchmark/pujiang_standard/graders.py), bound to reference commit `ceeff236d26e1922bc09448322defb7dcbf12b2d`. The module retains prompt provenance and CC BY 4.0 attribution. The HLE judge service must support the required structured output; Frontier uses the `mmlu_extract_first` extraction policy.
-
-Retained judge output with the same grader identity can be reparsed on CPU:
+Skipped cases and unresolved grades stay in the full denominator. [Grader identity](../../scripts/benchmark/pujiang_standard/graders.py) binds the prompts and parser. To reparse saved judge output offline, use the following command. A `rejudge_required` result requires new judge calls.
 
 ```bash
-scripts/run_benchmark.sh rescore \
-  --protocol llm-workloads-and-benchmarks/website-publication/data/dataset-standard-v1 \
-  --dataset hle --judge-output /path/to/hle-b1-judge \
-  --output /path/to/hle-b1-rescored
+"$BENCH" rescore --protocol "$P" --dataset hle \
+  --judge-output "$OUT/hle/b1-judge" --output "$OUT/hle/b1-rescored"
 ```
 
-`rescore` parses judge output with a matching grader identity without model calls. A missing or mismatched identity returns `rejudge_required` and requires another `judge` execution. `quality` is `null` when no valid quality result exists. Preparation, judge execution, and offline scoring record their own status; results use separate directories and retain input source hashes.
+## 6. Compare and retain evidence
 
-For HLE, Frontier and both trace profiles, `tokenize` uses the same `enable_thinking=false` setting as generation so that the template suffix matches the actual request.
+```bash
+"$BENCH" report --baseline "$OUT/mmlu/b0" --candidate "$OUT/mmlu/b1" \
+  --output "$OUT/mmlu/comparison.json"
+"$BENCH" readiness --protocol "$P" --run-guide "$G" --scope "$SCOPE" \
+  --config "$PAIR" --model-path "$MODEL" --preparation "$INPUTS/manifest.json" \
+  --activation-log "$OUT/b1.log" --arm-root "$OUT" --output "$OUT/campaign.json"
+```
 
-MMLU extraction exactly follows `extract_answer` from the frozen `mmlu_pro_pyramidkv.py` (file SHA256 `c2237c69f848e2358abe71c68f54143b5c090a81bd4f7915088b19b8ae157801`). It accepts `answer is (B)` and preserves the original answer-is, Answer:, and final standalone A–J word fallback, including match order and case semantics. Standalone means a word boundary, not a separate line. Deterministic rescoring retains input responses and scoring records, without regenerating or replacing tasks.
+`report` compares one matched pair. `readiness` collects solver and judge summaries from the directory layout above. Its overall status can remain `partial` when runs are present. Inspect per-dataset counts, failures, truncation and unresolved grades. Keep `plan.json`, `requests.jsonl`, `summary.json`, logs and token checks. Solver throughput uses successful output tokens over batch wall time. Judge time is separate. TTFT ends at first content, and TPOT requires more than one output token.
 
-Both arms use the host default graph execution, compilation and asynchronous scheduling. `--gpu-memory-utilization 0.85` reserves graph-capture headroom. Recheck capacity on new hardware and freeze identical settings for both arms. The launcher applies the same scoped AOT-cache ABI bridge to each arm. Use actual runtime-visible indices for `ASCEND_RT_VISIBLE_DEVICES`. A local pair may separately declare `physical_devices: [6, 7]` for device-node evidence; verify the mapping instead of assuming physical and runtime indices match.
+Check [execution evidence](../usage/serving.md) per request. The log parser only counts commit and acknowledgement strings. Stop services and verify device release. The run guide's timing is historical. Continuous 4K/16K C8 and [Topic 4 targets](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/docs/topic4-submission-v2-20261119.md) require separate measurements and baseline identities.

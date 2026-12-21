@@ -1,183 +1,66 @@
 # 压缩方法架构
 
-[English](methods.md) | 简体中文
+[English](methods.md) | 简体中文 | [文档导航](../README.zh.md)
 
-## 运行时分层
+插件通过 `vllm.general_plugins` 发现入口，适配 HUST 内部调度器和 worker 接口。[配置](../usage/configuration.zh.md)决定使用哪个后端。两种内置方法共用宿主校验，管理 KV 的时机不同。
 
-自 0.6 起，本插件自包含运行，不再使用已删除的 vLLM-HUST 压缩生命周期：
+## 运行时分工
 
-1. `plugin.py` 是显式启用的 `vllm.general_plugins` 入口。调度侧立即挂接，
-   Ascend worker 在对应模块真正加载时才挂接，因此管理器和纯 API 进程不会
-   提前导入 NPU runner。
-2. `calibration.py` 在服务权重加载前生成缺失的模型绑定产物，也提供相同生成器的
-   命令行入口。
-3. `stateful.py` 管理 scheduler/KV manager 状态。在同步调度边界提交已完成的
-   压缩，并释放旧 block table 尾部。
-4. `provider.py` 校验当前宿主对象、在 worker 镜像事务、把语义位置转换为物理
-   slot，并把选择和物化委托给具体方法。
-5. `methods/<name>/` 负责算法选项、兼容性检查、评分、校准和 KV 物化。
+| 组件 | 职责 |
+| --- | --- |
+| `core` 与 `host` | 判断启用状态、读取配置、描述模型、接入宿主钩子并校验布局 |
+| `CompressionBackend` | 解析方法选项、声明 `runtime_spec`，为各进程选择调度器和 provider 工厂 |
+| 调度器 | 管理请求状态和块的分配、回收。默认实现还授权并提交事务 |
+| Provider | 绑定 worker 缓存、转换坐标、维护跨步骤的 worker 状态 |
+| `KVCompressionMethod` | 检查方法兼容性、绑定模型运行器并执行算法 |
 
-适配层明确依赖主 README 列出的宿主内部符号。这些接口尚未冻结，所以只能在
-已测试版本线上提供支持；接口变化时必须拒绝启动并重新验收。
+各进程独立构造后端。调度器读取静态预算时无需创建 worker 算法或分配设备缓冲。worker 在宿主加载权重之前调用 `prepare_model_load`。provider 通过 `create_method` 创建算法，并绑定已校验的逐层缓存。[源码阅读指南](../development/source-reading.zh.md)列出各阶段的实现与测试。
 
-## 配置契约
+## TriAttention
 
-Extension Manager 保存一个 JSON 对象。`provider` 默认使用 `ascend_kvcompress`，
-`method` 默认使用 `triattention`，`method_config` 默认使用空对象；TriAttention
-要求在 `method_config` 中提供 `stats_path`。完整示例见
-[`examples/triattention.json`](../../examples/triattention.json)。
+TriAttention 用校准 Query 统计为缓存 Key 评分。请求满足条件时，默认运行时预留私有目标块。前向和采样结束后，worker 把选中的 KV 复制到目标块。宿主接受输出后，调度器才能提交缩短后的物理历史。语义位置继续推进。详见[选择策略与事务边界](ascend-adaptation-vs-triattention-vllm.zh.md)。
 
-顶层和 TriAttention 的 `method_config` 中的未知字段均直接忽略，包括嵌套的额外值；
-原有 `schema_version` 字段不再生效。方法选项直接传给所选 backend，公共层不再限制
-选项值必须为标量，由各方法读取并校验自身使用的字段。不支持的 provider/方法、
-已知选项的非法值、不满足 block 对齐的值及无效校准文件仍会报错。仅在
-`auto_calibrate` 启用时生成缺失文件，详见校准产物文档。
+## AoH 动态比例窗口
 
-`min_output_tokens_for_compression` 是非负的请求输出门槛。当请求的最大生成长度低于
-该值时，scheduler 和 worker 都跳过事务。`0` 保持原有的始终可压缩行为；`64`
-是配置的请求输出门槛，是否满足质量要求仍取决于具体工况。
+实验性 [AoH](https://github.com/ernie-research/AoH) 后端提供专用调度器和 provider，在注意力计算中写入 KV，无需 Query 校准或采样后的压缩事务。操作见[离线分类](../usage/calibration.zh.md)和[执行与性能采集](../usage/serving.zh.md)。
 
-标准运行时的 scheduler、全注意力 manager 与内核缓存块均为 128 token。对于
-明确支持的 Qwen3.5 混合模型，Ascend 可把全注意力 manager 页提升为
-1,152 或 2,048 token，同时保留 128-token 内核块。适配层校验 scheduler
-对齐等于所有 cache manager 的最小公倍数，再把每个注意力页展开为 9 或 16 个
-内核块。method 的最大物理 token 数必须能被当前注意力页整除，但无需被跨组
-对齐粒度整除。
+**分头规则。** 对每个全注意力层，去掉 Q 投影中的 gate 行，通过 FP32 薄 QR 和小矩阵 SVD 得到 `KᵀQ` 的奇异值。设归一化奇异值为 `p`，有效秩为 `exp(-∑ p log p)`。对共享一个 KV 头的 Q 头分数取均值，最低分的组成为全局头，同分时头号小者优先。调度器根据该表计算容量，worker 还会核验 Q/K 指纹。
 
-`score_layer_stride=8` 会从 48 个已校准层中均匀抽取 6 层用于选择，但仍会物化
-全部 48 层 K/V。
+**可见范围。** 对下标为 `i` 的查询，令 `L = i + 1`、`S = prefix_tokens`。全局头可见全部历史，局部头按下式计算包含前缀的预算。
 
-## V3 位置策略
+`W = min(L, max(min_window_tokens, ceil(window_ratio × L)))`
 
-`position_policy=global` 保留旧的全局 top-k 行为；显式选择 `v3` 时执行论文的
-三段式位置策略：
+`W = L` 时全部可见，否则可见 `[0,S)` 与 `[L-W+S,L)`。例如 `L=6000`、`S=128`、下限 512、比例 0.1 时，局部头可见 128 个前缀 token 和最近 472 个 token。
 
-1. 开头 `protected_prefix_window` 个 token 强制保留；
-2. 末尾 `protected_recent_window` 个 token 强制保留；
-3. 中间上下文切成 `position_segments` 个等长区间，把全局驱逐数按比例精确分配
-   到各区间，再在区间内保留得分最高的 token。
+**存储与执行。** 每个请求的全注意力块按层和 KV 头拆成 128-token 页。局部头复用自身完全过期的页，全局头持续追加。重算时根据语义页号和请求块表重建映射。调度器取各 rank 的最大需求，向上取整到逻辑页。
 
-实现使用整数累计配额，所以即使区间长度不完全相同，最终也严格保留
-`kv_budget` 个位置。对于 NPU 上等宽的中段区间，所有区间合并为一次批量
-top-k，并复用依赖形状的小型索引计划；区间不等宽或存在零配额时仍走原有
-逐段路径。优化只改变执行开销，不改变配额规则或受保护位置。
+快速路径的预填充使用昇腾融合推理注意力，应用因果掩码或逐行窗口掩码。前缀和尾部共用一次 softmax。打包超出工作区限制时由 Triton 直接读页。混合批次开头的单 token 行走分页解码。解码将当前 KV 写入与分段注意力融合，再归并部分结果。整图重放使用固定地址的缓冲区，填充行不写 KV。
 
-## Qwen3.5 混合架构路径
-
-Qwen3.5-35B-A3B 的 40 个文本层由 10 组“3 个 Gated-DeltaNet 层 + 1 个全注意力
-层”组成。方法只绑定第 3、7、…、39 层的全注意力缓存，循环状态组保持不变。
-其 256 维注意力头只有 64 维使用 RoPE，因此校准产物会为剩余 192 维保存
-`q_pass_mean`。插件自有的分页键融合评分算子现可在一次 NPU 核执行中，把这部分
-直接内容点积加到旋转维度的三角评分上；非均值聚合仍可回退 Torch 路径。部分
-RoPE 路径的历史测试见 [Frontier 测试](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/frontier-benchmarking-0.9.zh.md)。
-
-张量并行时，校准行按本地 KV 头切分，并在选择前对逐层分数执行最大值 all-reduce，
-保证各 rank 选择相同位置。TP 大小必须整除 KV 头数。Qwen3.5 的
-`mamba_cache_mode=align` 现由插件的事务式缓存处理支持，`none` 也可使用；
-其他混合布局以及 PP/DP/DCP/PCP 仍会拒绝启动。
-
-## 方法契约
-
-实现 `methods/base.py` 中的 `KVCompressionMethod`：
-
-- `name`：稳定的注册和配置名称；
-- `runtime_spec`：供 scheduler 适配层使用的 block 对齐阈值、重算窗口、最大
-  物理长度和目标区要求；
-- `compatibility_reasons(worker)`：无副作用的算法兼容检查；
-- `bind_model_runner(runner, layer_caches)`：公共缓存校验后分配状态；
-- `compress(request)`：同步完成一次物化并返回新物理长度，以及可选的逐层长度。
-
-对于达到方法压缩阈值的请求，自动前缀缓存 admission 会把可复用前缀限制为
-`max(0, min(prompt_tokens - 1, prompt_tokens - required_recompute_tokens))`。
-这样即使启用 chunked prefill，也会实际执行方法声明的末尾 Query 后缀；当 prompt
-短于要求的窗口时，从 token 0 开始完整重算。APC 关闭、低于阈值或输出长度不满足
-压缩门槛的请求继续使用宿主原有 admission 路径。
-需要观察 Query 的方法必须声明不短于 `query_window_tokens` 的重算窗口。启用 APC
-时，适配层会在启动时检查所需的宿主缓存查找接口；接口缺失则明确拒绝启动。
-
-### 逐层物理状态
-
-`CompressionResult.per_layer_physical_num_tokens` 可以为每个已绑定的全注意力层
-返回一个 `(layer_name, length)`。层名必须完整且不重复；长度须为正整数，且不超过
-`runtime_spec.max_physical_num_tokens`。scheduler 按声明的组上限预留私有块。
-worker 在同一次输出确认后的事务中切换逐层锚点；之后每个层的 KV 写入槽位和注意力
-长度独立随 decode 前进。若再次压缩，`CompressionRequest.per_layer_physical_num_tokens`
-包含当前逐层长度。GDN 继续使用语义长度。
-
-`None` 或全部等于组上限的结果继续使用原有共享元数据路径，包括 TriAttention。
-可能返回不等长结果的方法必须在模型加载前声明
-`requires_per_layer_physical_state`。eager 路径仍可在事务执行时发现未预先声明的
-不等长结果；图捕获不允许这样做，因为首次捕获前每层必须已经持有独立且地址稳定的
-slot 缓冲区。
-
-已声明路径支持 eager 和通过校验的 Ascend FIA `FULL_AND_PIECEWISE` 更新接口。
-FULL 重放按层名重新绑定每个 attention task，piecewise prefill 仍执行 Python Query
-观察钩子。对于已限定的 Qwen3.5 MTP2，适配层还会通过 speculative common metadata
-给辅助 draft-attention cache 独立的序列长度和 slot；被拒绝的 draft 位置会在下一步
-覆盖同一个逐层物理槽位。其他图模式、注意力后端、投机方法和上下文并行路径继续
-失败关闭。CPU 契约测试不代表外部方法已通过服务验证。
-
-方法只能使用已校验的 cache binding，不能修改 scheduler 拥有的 request 或
-block table。返回长度必须为正、不超过声明上限；使用逐层长度时必须覆盖全部层。
-
-### 可选 Query 观察接口
-
-`query_window_tokens` 默认为 `0`，现有方法（包括 TriAttention）不会安装观察钩子。
-方法将其设为正整数时，必须实现 `capture_query(layer, query, spans)`、
-`complete_query_observation(observation)` 和
-`discard_query_observation(request_id)`。
-
-`query_layer_indices` 默认为 `None`，即观察所有已绑定的全注意力 cache 层。混合
-投机运行时可能额外绑定一个不参与目标模型 prefill 的 draft cache。Query 方法可
-返回自己实际消费的目标层编号；适配层只等待这些层完成观察，同时仍要求辅助 cache
-包含在逐层物化结果中。
-
-host 仅在 prefill 中对已绑定的全注意力层调用 `capture_query`。`query` 是注意力层
-应用位置编码后的 Query 张量；每个 `QueryBatchSpan` 给出一个请求在张量中的左闭右开
-行区间。方法在 `bind_model_runner` 中分配并持有地址稳定的缓冲区，可跨分块 prefill
-累积末尾窗口。完整模型前向和采样成功之前不会发布观察结果。最终 prefill 步骤有
-授权压缩计划时，`complete_query_observation` 收到请求 ID、原始
-`CompressionPlan`、语义长度、窗口长度和参与的层编号。同一计划也会传给
-`CompressionRequest.plan`。方法使用窗口前须检查各层数据完整。压缩完成以及请求
-结束、抢占、重启或执行失败时，host 调用 `discard_query_observation` 清理。
-
-若 prefill 中有方法请求的层未触发观察钩子，包括图路径跳过 Python 钩子的情况，
-host 会失败关闭。当前 CPU 契约测试不构成任何图模式或外部方法的服务支持证据；
-必须在精确的 host 与设备组合上完成图重放、兼容性和正确性验证后才能启用。
+**TP 均衡。** 两个 KV 头、TP=2 时，可在加载权重期间交换选定层的 Q、gate、K、V 分片及对应输出投影列。调度器和 worker 使用相同的置换，磁盘权重与分类表不变。即使跨层全局头总数均衡，单层计算量仍可能不同。
 
 ## 注册其他方法
 
-仓库内部可调用：
+实现可调用工厂 `create_backend(options, vllm_config, model_shape)`，返回 [CompressionBackend](../../src/vllm_ascend_kvcompress/methods/backend.py)。以下注册方式任选一种。进程内注册应在方法查找前完成。
 
 ```python
+from my_package.method import create_backend
 from vllm_ascend_kvcompress import register_method
 
-register_method("my_method", create_method)
+register_method("my_method", create_backend)
 ```
 
-外部包可声明：
+独立安装的扩展可在包中声明入口点。
 
 ```toml
 [project.entry-points."vllm_ascend_kvcompress.methods"]
-my_method = "my_package.method:create_method"
+my_method = "my_package.method:create_backend"
 ```
 
-名称只允许小写字母、数字、连字符和下划线；重复名称、非法 factory 或名称不匹配
-都会失败关闭。
+[注册表](../../src/vllm_ascend_kvcompress/methods/registry.py)去除名称两端空白并转小写。名称由字母或数字组成，可含 `-` 或 `_`。重复注册、后端名称不匹配或工厂直接返回 worker 算法都会报错。内置方法通过[延迟工厂](../../src/vllm_ascend_kvcompress/methods/builtins.py)注册。
 
-## 验收清单
+- 在 `MethodRuntimeSpec` 中声明触发阈值、必需后缀、目标容量和请求输出下限。将 worker 准备工作放在 `prepare_model_load`，由 `create_method` 返回 [KVCompressionMethod](../../src/vllm_ascend_kvcompress/methods/base.py)。
+- 使用默认 provider 时，`compress(request)` 须完成所有层的写入并返回统一的 `CompressionResult.physical_num_tokens`，其值必须等于 `runtime_spec.max_physical_num_tokens`。请求与块表由调度器负责修改。
+- 生命周期不同时覆盖 `create_provider` 与 `create_scheduler`。Query 观察和逐层物理长度属于需要显式选择、已停止维护的[旧扩展适配器](../../src/vllm_ascend_kvcompress/extensions/legacy.py)。新后端应自行维护所需扩展。
+- 测试覆盖注册、配置、生命周期、失败清理和数值行为。声明服务支持或性能结论前，在目标宿主与负载上验证。
 
-- 读取并校验本方法拥有的选项，忽略未知字段；
-- scheduler 限制必须确定且满足 block 对齐；
-- 服务启动前校验模型、RoPE、校准、dtype 和 cache layout；
-- `compress` 返回前完成所有层的物化；
-- 补齐注册、配置、事务和数值测试；
-- 在精确宿主 revision 上完成压缩关闭/开启的正确性、质量、吞吐、时延和 HBM
-  对照验收。
-
-## 历史测量来源
-
-[冻结的方法说明及当时测试结论](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.zh.md)。
-当前文档描述实现契约，不把旧测试结果推广为当前质量或性能保证。
-
-普通非投机请求在完整 prefill 后，物理 KV 长度达到阈值即可首次压缩，包括短 prompt 在 decode 中增长越过阈值的情况。后续按 active 锚点计算物理长度并允许再次压缩。MTP 仍只允许 final-prefill 首次压缩，禁止 decode 首次或再次压缩，避免使用尚未确认的投机 token。所有路径保留输出预算门槛、私有目的块和提交确认要求。
+[冻结的方法说明](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.zh.md)保留早期接口和测量背景。

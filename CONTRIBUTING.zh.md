@@ -2,48 +2,34 @@
 
 [English](CONTRIBUTING.md) | 简体中文
 
-感谢你改进 vLLM Ascend KV Cache Compression。请保持修改聚焦，对不支持的
-运行时组合采用 fail-closed 原则，并维护与具体压缩方法无关的 provider 边界。
+每次修改聚焦一个目标，保留相邻 HUST 仓库的既有改动，明确拒绝不支持的运行时组合。
 
 ## 开发环境
 
-先安装匹配的 editable vLLM-HUST 和 vLLM-Ascend-HUST 包，然后执行：
-
-```bash
-uv pip install -e '.[test]'
-```
+按[固定环境指南](docs/development/environment-installation.zh.md)安装可编辑插件和测试工具。在仓库根目录执行以下命令，保持加速宿主栈不变。
 
 ## 架构规则
 
-- 公共 vLLM/昇腾生命周期逻辑放在 `provider.py` 或 `plugin.py`。
-- 算法专用配置、产物、兼容性检查、评分和物化逻辑放在
-  独立的 `methods/<method>/` 包中。
-- 每种方法的公开 factory 放在 `methods/<method>/__init__.py`；按需将其配置、
-  运行时适配、评分、统计和缓存操作拆分到职责单一的模块。
-- 新算法必须实现 `KVCompressionMethod`；不要在公共 provider 中加入基于
-  方法名称的条件分支。
-- provider 配置保持扁平 JSON 标量映射，这是 vLLM-HUST schema v1 协议。
-
-详见[压缩方法架构](docs/design/methods.zh.md)。
+- 宿主接入放在 `host/`，共享请求、缓存和事务逻辑放在 `runtime/`。方法专用选项、产物、校验与执行逻辑放在 `methods/<method>/`。
+- 注册返回 `CompressionBackend` 的工厂。后端声明运行时规格，创建 worker 的 `KVCompressionMethod`。自定义生命周期通过覆盖后端的 provider 与调度器工厂实现。避免在公共 provider 中加入方法名称分支。
+- 公共层读取 `provider` 和 `method`，将 `method_config` JSON 对象交给后端。各方法校验自身使用的选项。详见[方法架构](docs/design/methods.zh.md)与[源码阅读指南](docs/development/source-reading.zh.md)。
 
 ## 必需检查
 
+完整测试需要[已校验的评测原件](docs/usage/benchmark-originals.zh.md)和 `VLLM_HUST_BENCHMARK_ORIGINALS`。冻结评测测试还会使用[标准评测](docs/benchmark/pujiang-standard.zh.md)所述的同级协议仓库。说明缺失的前提条件和跳过的检查。即使禁用了设备后端自动加载，部分[已安装宿主测试](tests/test_current_host_contract.py)在导入昇腾算子时仍会查询 NPU 架构，需要可用的驱动和可见设备。
+
 ```bash
-python -m pytest -q
-ruff check .
-ruff format --check .
-python -m compileall -q src tests
+scripts/set_env.sh run b0 -- env VLLM_PLUGINS='' TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -m pytest -q
+scripts/set_env.sh run b0 -- ruff check .
+scripts/set_env.sh run b0 -- ruff format --check .
+scripts/set_env.sh run b0 -- python -m compileall -q src tests
 git diff --check
 ```
 
-运行时改动须检查受影响的路径。作性能结论前，从
-[评测](docs/benchmark/README.zh.md)选择适用项，
-按其要求比较基线与候选并报告退化。使用空闲且已分配的 NPU，测试后确认
-服务进程退出并释放 NPU。不得为了让本插件通过测试而修改相邻的 HUST 仓库。
+运行时变更还需使用已分配的空闲设备验证受影响路径。作性能结论前先选择[评测规程](docs/benchmark/README.zh.md)，报告退化并确认服务进程释放设备。遵循[提交规范](docs/development/git-commit.zh.md)。
 
-## 文档
+## 文档维护
 
-公开、可发布的行为放在 README 或 `docs/` 下的公开文件中。中间测试报告和
-机器专用开发日志放在被 Git 忽略的 `dev/`；生成的校准产物放在本地被忽略的
-位置，提交前核对 `git status`。每次修改公开英文文档时，必须同步更新对应的
-`.zh.md` 中文版本。
+中英文页面同步更新。操作步骤归 `usage/`，接口契约归 `design/`，开发流程归 `development/`，可复现评测规程归 `benchmark/`。已有说明、示例 JSON 和锁文件优先链接引用。行为变化时，从[文档导航](docs/README.zh.md)核对默认值、示例、命令、链接及双语锚点。
+
+临时报告和生成产物保存在 `dev/` 等本地忽略目录。实测结果遵循[证据规则](docs/usage/benchmark-originals.zh.md)。

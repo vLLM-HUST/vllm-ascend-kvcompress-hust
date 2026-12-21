@@ -3,9 +3,8 @@
 English | [简体中文](triattention-tp-score-batching-20261017.zh.md) |
 [Optimization index](README.md)
 
-Date: 2026-10-17. Scope: the 0.10.0 source implementation on the pinned
-Qwen3.5-35B-A3B BF16, TP=2 Ascend 910B2 host. This is an engineering record,
-not a claim about every model, host, or request mix.
+This record covers the 2026-10-17 experiment with the 0.10.0 source,
+Qwen3.5-35B-A3B BF16 and TP=2 on Ascend 910B2.
 
 ## Problem and implementation
 
@@ -20,7 +19,7 @@ layer/token entry, so batching preserves the per-layer cross-rank result.
 The Ascend normalization kernel uses the same minimum variance as the Torch
 fallback. TriAttention's calibrated scoring, V3 protected windows, segment
 quotas, and KV materialization for all ten full-attention layers remain in
-place. See [method.py](../../src/vllm_ascend_kvcompress/methods/triattention/method.py)
+place. For the current implementation see [method.py](../../src/vllm_ascend_kvcompress/methods/triattention/method.py)
 and [kernels.py](../../src/vllm_ascend_kvcompress/methods/triattention/kernels.py).
 
 This code change reduces synchronization work during a compression event.

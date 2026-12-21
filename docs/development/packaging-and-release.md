@@ -1,52 +1,37 @@
 # Packaging and release
 
-English | [简体中文](packaging-and-release.zh.md)
-
-Use this procedure for each release candidate. Read the distribution version
-from `pyproject.toml`, inspect the installed package index before uploading,
-and review the candidate's [result evidence](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md). The
-[0.9 release recipe and evidence](../archive/development/packaging-and-release-0.9.md)
-are historical; do not reuse its fixed artifact filenames.
+English | [简体中文](packaging-and-release.zh.md) | [Documentation](../README.md)
 
 ## Package contract
 
-The distribution is `vllm-ascend-kvcompress-hust`, the import package is
-`vllm_ascend_kvcompress`, and the stable Extension Manager ID is
-`org.vllm-hust.ascend-kvcompress`. Keep the version in `pyproject.toml`,
-`src/vllm_ascend_kvcompress/__init__.py`, and the manifest identical. The
-manifest file is `manifests/vllm-hust-extension-v0.3.json`; `0.3` is its schema
-line, not the plugin version. Core wheel dependencies remain empty because
-the matched accelerator host is provisioned separately. The optional manager
-extra targets Extension Manager 0.3.
+Check that [pyproject.toml](../../pyproject.toml), [the import package](../../src/vllm_ascend_kvcompress/__init__.py) and [the extension manifest](../../src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json) agree on the plugin version. The manifest's `0.3-experimental` identifies its schema.
 
-## Candidate checks
+| Interface | Identifier |
+| --- | --- |
+| Distribution | `vllm-ascend-kvcompress-hust` |
+| Python import | `vllm_ascend_kvcompress` |
+| Extension Manager | `org.vllm-hust.ascend-kvcompress` |
+| General plugin | `ascend_kvcompress` |
+| Calibration CLI | `vllm-ascend-kvcompress-calibrate` |
 
-For a release candidate, freeze the exact host, CANN/PyTorch stack,
-model revision, calibration SHA-256, workload file hash, configuration, and
-source revision. Run the CPU and NPU correctness suites, an isolated wheel
-install, manager discovery/configure/enable/check/disable/forget lifecycle,
-and each benchmark required by the release's stated claims. Choose protocols
-from [evaluations](../benchmark/README.md), and record their acceptance
-metrics before measuring.
-Report all regressions and preserve raw reports and server logs on durable
-storage outside temporary build directories.
+## Build an isolated candidate
 
-After validation, build from a clean candidate worktree:
+Start from a clean candidate checkout and a packaging environment with uv and Twine. Use a new output directory so older distributions cannot enter the check.
 
 ```bash
-uv build --no-sources --out-dir dist
-python -m twine check dist/*.whl dist/*.tar.gz
-python scripts/kvcompress_leaderboard.py --check
+mkdir -p dist
+BUILD_DIR=$(mktemp -d dist/candidate.XXXXXXXX) || exit 1
+uv build --no-sources --out-dir "$BUILD_DIR"
+python -m twine check "$BUILD_DIR"/*.whl "$BUILD_DIR"/*.tar.gz
+python -m zipfile -l "$BUILD_DIR"/*.whl
+tar -tzf "$BUILD_DIR"/*.tar.gz
+sha256sum "$BUILD_DIR"/*.whl "$BUILD_DIR"/*.tar.gz
 ```
 
-Inspect the exact generated wheel and sdist, including manifest, entry points,
-`LICENSE`, `NOTICE`, and the absence of model weights, `.pt` calibration files,
-raw prompts, logs, and `dev/`. Check hashes and install the wheel into the
-matched host with `--no-deps`, without the source checkout on `PYTHONPATH`.
-Package indices do not allow overwriting an uploaded version; any later code
-change needs a new version and full retest.
+Inspect the actual archives against [distribution boundaries](ownership-and-licensing.md). Verify entry points, manifest, `LICENSE`, `NOTICE` and third-party notices. Check for local documents, raw inputs, weights, calibration files, logs, secrets and `dev/`. The sdist includes matching documents recursively. Check that any procedures advertised for the sdist have their required data files.
 
-Only an explicitly authorized release task may commit, push, upload, and
-verify on production PyPI. The maintainer's instructions determine the Git
-author identity. Follow the [commit guide](git-commit.md) and never place a
-PyPI token in a command line argument, log, repository file, or commit.
+## Validate and publish
+
+1. Install the exact wheel with `--no-deps` in a separate matched host without the checkout on `PYTHONPATH`. Verify plugin discovery, [activation and rollback](../usage/configuration.md), including Manager validation, configuration, enable, check, disable and forget.
+2. Run [contribution checks](../../CONTRIBUTING.md), NPU numerical smoke tests and the declared serving scenarios. Freeze source and host revisions, device layout, model, method artifact hashes and workload settings. Select the [evaluation](../benchmark/README.md) and acceptance metrics in advance. Retain failures and regressions under the [evidence policy](../usage/benchmark-originals.md).
+3. Check the package index for the exact version. Never replace a published version. Rebuild and revalidate after changes. Commit, push and publish only as authorized, following the [commit guide](git-commit.md). Keep tokens out of arguments, logs and files in the repository.

@@ -1,62 +1,75 @@
-# Configuration and lifecycle
+# Configuration and activation
 
 English | [简体中文](configuration.zh.md) | [User guide](README.md)
 
-Copy [the general example](../../examples/triattention.json) for a supported
-dense attention model. For Qwen3.5-35B-A3B, copy
-[the hybrid example](../../examples/qwen3.5-35b-a3b-triattention.json).
-Edit `stats_path` to an absolute writable artifact path. For representative
-calibration, set `calibration_input_path` to a licensed UTF-8 text file.
-Keep the JSON outside the installed package so upgrades do not replace it.
+Copy the example for your model to a local JSON file. Use absolute artifact paths shared by the scheduler and workers. Source examples describe this checkout.
 
-## Budget and page alignment
+| Method | Example | Required field in `method_config` |
+| --- | --- | --- |
+| TriAttention | [Dense attention](../../examples/triattention.json) or [Qwen3.5-35B-A3B](../../examples/qwen3.5-35b-a3b-triattention.json) | `stats_path`, the statistics file |
+| AoH (experimental) | [Qwen3.5](../../examples/aoh.json) | `table_dir`, the classification directory |
 
-`kv_budget` is the compressed physical KV target; `recompute_window` is the
-recent span retained for recomputation. Compression can begin only after
-the context exceeds their sum and the request's configured `max_tokens` is at
-least `min_output_tokens_for_compression`. This guard checks the requested
-output limit, not how many tokens have already been generated. Both values
-must be positive multiples of 128. `protected_prefix_window` plus
-`protected_recent_window` must fit within `kv_budget`.
+The [configuration reader](../../src/vllm_ascend_kvcompress/core/config.py) defaults to `provider="ascend_kvcompress"`, `method="triattention"` and an empty `method_config` object. Each backend validates its own options. Unknown top-level and built-in method fields are ignored, so check spelling. Setting `schema_version` has no effect.
 
-The budget must also be divisible by the **actual full-attention page size**
-reported by the host. The checked-in Qwen3.5 example uses `kv_budget=4608` for a
-1,152-token page (`4608 = 4 × 1152`). For a host reporting 2,048-token
-pages, `8192` is aligned (`8192 = 4 × 2048`), but this alternative has not
-passed the [recorded paired performance test](../optimization/triattention-tp-score-batching-20261017.md).
-Check the startup layout report
-and change the budget before serving if the host reports a different size.
-Keep `--block-size 128` for the attention kernel; it is distinct from the
-logical attention page size.
+## TriAttention
 
-`score_layer_stride` controls how many supported attention layers are scored.
-The checked-in Qwen3.5 example uses stride 2 and
-`min_output_tokens_for_compression=2048`; their measurement and earlier
-candidate settings are in the [optimization record](../optimization/triattention-tp-score-batching-20261017.md).
-These settings are workload choices, not universal quality guarantees. Keep
-`position_policy=v3` unless evaluating another method
-deliberately.
+The [parser](../../src/vllm_ascend_kvcompress/methods/triattention/config.py) supplies these defaults when fields are omitted. The example files override several of them.
 
-## Enable and inspect
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `kv_budget` | 2048 | Physical KV tokens retained after compression, including protected positions |
+| `recompute_window` | 128 | Distance from the budget to the next trigger, also the required prefill suffix on eligible prefix-cache hits |
+| `min_output_tokens_for_compression` | 0 | Minimum requested `max_tokens`, zero disables this filter |
+| `position_policy` | `global` | Global top-k or `v3` with segmented quotas |
+| `protected_prefix_window` / `protected_recent_window` | 0 / 128 | Nonnegative lengths with sum at most `kv_budget` |
+| `position_segments` | 8 | Positive segment count for V3 |
+| `score_layer_stride` / `score_chunk_size` | 8 / 512 | Positive stride across full-attention layers and token count per scoring chunk |
+| `score_aggregation` / `layer_aggregation` | `mean` / `mean` | Combine future positions and layers respectively, each accepts `mean` or `max` |
+| `operator_backend` | `auto` | Automatic selection or explicit `torch`, `torch_npu` or `triton` for a compatible platform |
 
-Stop running vLLM processes before changing manager state:
+A valid `KVCOMPRESS_OPERATOR_BACKEND` overrides `operator_backend`. If a requested operator is unavailable the [platform selector](../../src/vllm_ascend_kvcompress/methods/triattention/platform.py) can fall back to a supported path on the same device. Check runtime logs before comparing operators.
+
+**Alignment.** `kv_budget`, `recompute_window` and `score_chunk_size` must be positive multiples of 128. The budget must also be divisible by the actual full-attention page size. For a 1,152-token page the Qwen3.5 example retains four pages (4,608 tokens). For 2,048-token pages, 4,608 fails alignment and 8,192 fits four pages. Re-evaluate any change. See [cache layout](../design/qwen3.5-35b-a3b-adaptation.md).
+
+**Eligibility.** Once prefill finishes, physical KV length must reach `kv_budget + recompute_window` and the requested output limit must meet the minimum. For the Qwen3.5 example this means at least 5,632 physical tokens and `max_tokens >= 2048`. Ordinary decode can trigger the first or a later transaction. Availability of private blocks and [speculative decoding constraints](../design/ascend-adaptation-vs-triattention-vllm.md) also apply. The window does not cause historical tokens to be rerun after a commit.
+
+## AoH
+
+Use local Qwen3.5 text/MoE weights with dense BF16/FP16 KV. Disable prefix caching, speculative decoding and sparse KV offload. The [AoH options](../../src/vllm_ascend_kvcompress/methods/aoh/config.py) control visibility per head.
+
+- `prefix_tokens=128`, `min_window_tokens=512`, `window_ratio=0.1`. The prefix counts toward the window. Require `0 ≤ prefix_tokens < min_window_tokens` and a ratio in [0, 1]. Zero gives a fixed window once the minimum is reached.
+- `implementation="auto"` selects a fast path by shape and ratio precision. The example requests `triton` explicitly. Use `reference` with `--enforce-eager` for comparison.
+- `balance_tp=false` by default. The example enables it for TP=2 with two KV heads. This requires dense bias-free projections without quantization or LoRA. See [AoH design](../design/methods.md#aoh-dynamic-window).
+
+## Activation and rollback
+
+Stop the service before switching modes and restart afterwards. Set `CONFIG` to your local JSON path. [Prepare the required files](calibration.md) before starting.
 
 ```bash
-vllm-hust-ext extension configure org.vllm-hust.ascend-kvcompress \
-  --file /path/to/triattention.json
-vllm-hust-ext extension enable org.vllm-hust.ascend-kvcompress
-vllm-hust-ext extension status org.vllm-hust.ascend-kvcompress
-vllm-hust-ext extension check org.vllm-hust.ascend-kvcompress
+export CONFIG=/absolute/path/to/plugin.json
 ```
 
-The manager activates the plugin only for `vllm-hust-ext run -- ...`.
-For direct development invocation, set
-`VLLM_ASCEND_KVCOMPRESS_ENABLED=1` and
-`VLLM_ASCEND_KVCOMPRESS_CONFIG=/path/to/triattention.json`, plus
-`VLLM_PLUGINS=ascend,ascend_kvcompress`. Do not mix direct and manager
-configuration without checking which one the service reads.
+**Extension Manager.** Clear direct overrides first. Run these commands in the host environment, then launch with `vllm-hust-ext run --`.
 
-To disable, stop the server, run
-`vllm-hust-ext extension disable org.vllm-hust.ascend-kvcompress`, and
-restart. `extension forget` removes saved configuration; uninstalling the
-package is a separate operation. Continue with [calibration](calibration.md).
+```bash
+unset VLLM_ASCEND_KVCOMPRESS_ENABLED VLLM_ASCEND_KVCOMPRESS_CONFIG
+EXT=org.vllm-hust.ascend-kvcompress
+vllm-hust-ext extension configure "$EXT" --file "$CONFIG"
+vllm-hust-ext extension enable "$EXT"
+vllm-hust-ext extension status "$EXT"
+vllm-hust-ext extension check "$EXT"
+```
+
+**Direct activation.** The plugin accepts an existing JSON file or inline JSON in `VLLM_ASCEND_KVCOMPRESS_CONFIG`. This setting takes precedence over saved configuration and does not activate the plugin by itself. With the direct flag set to `0`, the Manager can still activate the plugin through its enabled bundle list.
+
+```bash
+export VLLM_PLUGINS=ascend,ascend_kvcompress
+export VLLM_ASCEND_KVCOMPRESS_ENABLED=1
+export VLLM_ASCEND_KVCOMPRESS_CONFIG="$CONFIG"
+```
+
+**Source launcher.** `scripts/set_env.sh run b1 --` sets the activation flag and plugin list itself and requires `VLLM_ASCEND_KVCOMPRESS_CONFIG` to point to a file. The launcher clears inherited `VLLM_*` variables except `VLLM_API_KEY` before applying its settings.
+
+To pass an additional `VLLM_*` setting through the source launcher, place it after `--`, for example `scripts/set_env.sh run b1 -- env VLLM_ASCEND_KVCOMPRESS_EXPERIMENTAL_MTP2=1 vllm serve ...`. The [MTP2 guard](../design/ascend-adaptation-vs-triattention-vllm.md) only grants eligibility. The host still needs its own speculative configuration.
+
+**Rollback.** For Manager use `vllm-hust-ext extension disable "$EXT"`. Use `extension forget` with the same ID only to discard the saved configuration. For direct activation unset both `VLLM_ASCEND_KVCOMPRESS_*` settings above and leave the Manager wrapper. For the source launcher switch to `run b0`. Package removal is independent of activation.

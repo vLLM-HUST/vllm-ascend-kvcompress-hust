@@ -1,49 +1,19 @@
-# Ownership and Licensing
+# Ownership and licensing
 
-English | [简体中文](ownership-and-licensing.zh.md)
+English | [简体中文](ownership-and-licensing.zh.md) | [Documentation](../README.md)
 
-## Project ownership
+HUST CGCL maintains this independent Extension Manager plugin. See the [project overview](../../README.md) for the team and [package metadata](../../pyproject.toml) for authors and maintainers.
 
-- School: Huazhong University of Science and Technology (HUST)
-- Group: CGCL
-- Advisor: Prof. Yao Wan (万瑶)
-- Project lead: Sichen Liu (刘思辰), [@Seas0](https://github.com/Seas0)
-- Maintainers: Jiawan Zhang (张家万),
-  [@Jiawan23](https://github.com/Jiawan23); Ruohao Wei (韦若皓),
-  [@kotoriqaq0](https://github.com/kotoriqaq0); and Sichen Liu,
-  [@Seas0](https://github.com/Seas0)
+## Attribution
 
-The maintainers agree to maintain compatibility with vLLM-HUST and
-vLLM-Ascend-HUST and to publish this project as an independent Extension
-Manager plugin. It must not be described as code built into either host.
+- The project uses [Apache-2.0](../../LICENSE). Preserve [NOTICE](../../NOTICE), which identifies the TriAttention reference snapshot and the source of the GDN output kernel. The latter also carries the [Flash Linear Attention MIT notice](../../LICENSES/flash-linear-attention-MIT.txt).
+- [AoH](https://github.com/ernie-research/AoH) provides the effective-rank classification approach. Record the upstream revision when comparing implementations.
+- [Judge definitions](../../scripts/benchmark/pujiang_standard/graders.py) retain prompt provenance and CC BY 4.0 attribution. Refer to each dataset's own terms for access and redistribution.
 
-## Algorithm and implementation source
+## What ships
 
-The scoring idea is derived from the Apache-2.0-licensed
-[TriAttention repository](https://github.com/WeianMao/triattention), pinned in
-`NOTICE` to commit `a4bc3c8f709db60f016ef42c3feb290fd0c00c1b`, and its associated
-paper. This repository reimplements the runtime for Ascend paged KV storage;
-it does not copy the upstream CUDA runtime kernels. Local implementation,
-packaging, tests, and documentation are licensed under Apache-2.0.
+The wheel includes the plugin, manifest and license materials. The source distribution additionally selects documentation, examples, scripts, requirements and tests via [MANIFEST.in](../../MANIFEST.in). Built-in calibration text is part of the generator source.
 
-## Redistribution boundary
+Four tracked `.pt` files under [artifacts](../../artifacts/) are development or historical inputs. They include two older Qwen2.5-Coder files and two v3 files for Qwen2.5 and Qwen3.5. The directory is excluded from builds. Do not infer distribution rights or deployment suitability from inclusion in Git.
 
-| Material | Included in source repository | Included in Python wheel | Redistribution statement |
-| --- | --- | --- | --- |
-| Plugin source, tests, examples, documentation | Yes | Source and manifest only | Apache-2.0; preserve `LICENSE` and `NOTICE` |
-| Extension Manager manifest | Yes | Yes | Apache-2.0 |
-| Committed legacy `.pt` statistics | Yes | No | Aggregate model-derived data; provenance is incomplete, so repository licensing alone is not a model/dataset redistribution grant |
-| Model weights and tokenizer assets | No | No | Obtain under their upstream terms |
-| Built-in bootstrap calibration text | In generator source | Yes | Original Apache-2.0 project text; not a production-quality guarantee |
-| Operator calibration or benchmark input | No | No | Operators must verify their right to use and redistribute it |
-| Newly generated `.pt` statistics | No | No | Environment-owned model-derived data; distribution needs the model/data terms and recorded provenance |
-| Raw service logs, prompts, generated output, profiler traces | No | No | Environment-owned; not granted for redistribution by this repository |
-| Public benchmark scripts and aggregate evidence summaries | Yes | No | Apache-2.0 project documentation/code; upstream benchmark text remains under each source dataset's terms |
-| Historical measurements in `docs/archive/benchmark/` | Yes | Documentation only | Apache-2.0 documentation; each record states its own version and validation scope |
-
-Before distributing a calibration artifact, record at least its SHA-256,
-model identifier and revision, tokenizer revision, generator commit, input-data
-provenance, token count, creation date, and responsible maintainer. The two
-legacy committed artifacts do not contain all of this information and should
-therefore be treated as development samples, not generally redistributable
-production assets.
+Keep weights, tokenizer files, user corpora, generated statistics and AoH tables, raw prompts, logs and profiles out of release artifacts. For any separately distributed derivative, verify upstream permissions and record model and tokenizer revisions, input source, generator commit, settings and checksums. See [benchmark originals](../usage/benchmark-originals.md) for measured evidence.

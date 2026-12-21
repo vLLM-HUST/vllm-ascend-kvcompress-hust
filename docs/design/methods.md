@@ -1,246 +1,66 @@
-# Compression Method Architecture
+# Compression method architecture
 
-English | [简体中文](methods.zh.md)
+English | [简体中文](methods.zh.md) | [Documentation](../README.md)
 
-## Runtime layers
+The plugin uses `vllm.general_plugins` for discovery and adapts internal HUST scheduler and worker interfaces. [Configuration](../usage/configuration.md) selects a backend. The two built-ins share host validation, but manage KV at different points in a model step.
 
-Since version 0.6, this is a self-contained plugin and does not use the removed
-vLLM-HUST compression lifecycle:
+## Runtime responsibilities
 
-1. `plugin.py` is the opt-in `vllm.general_plugins` entry point. It patches
-   scheduler-side symbols immediately and installs the Ascend worker hook
-   lazily, so manager and API-only processes do not import the NPU runner.
-2. `calibration.py` generates a missing model-bound artifact before serving
-   weights load, or exposes the same generator through a console command.
-3. `stateful.py` owns scheduler/KV-manager state. It commits a completed
-   compression at the next synchronous scheduling barrier and frees the old
-   block-table tail.
-4. `provider.py` validates current host objects, mirrors transactions in the
-   worker, translates semantic positions to physical slots, and delegates
-   selection/materialization to a method.
-5. `methods/<name>/` owns an algorithm's options, compatibility checks,
-   scoring, calibration, and KV materialization.
+| Component | Responsibility |
+| --- | --- |
+| `core` and `host` | Check activation, read configuration, describe the model, connect host hooks and validate supported layouts |
+| `CompressionBackend` | Parse method options, declare `runtime_spec` and select scheduler and provider factories in each process |
+| Scheduler | Own request state, block allocation and release. The default implementation also authorizes and commits transactions |
+| Provider | Bind worker caches, translate coordinates and manage worker state across host steps |
+| `KVCompressionMethod` | Check method compatibility, bind the model runner and implement the worker algorithm |
 
-The current adapter deliberately depends on the internal host symbols listed
-in the main README. Those interfaces are not frozen, so support must remain on
-the tested host version line and fail closed after incompatible changes.
+The backend is constructed independently in each process. The scheduler can read the static budget without creating the worker algorithm or allocating accelerator buffers. The worker calls `prepare_model_load` before the host loads weights. The provider creates the algorithm with `create_method` and binds validated layer caches. [Source guide](../development/source-reading.md) maps these stages to code and tests.
 
-## Configuration contract
+## TriAttention
 
-The manager stores one JSON object. `provider` defaults to `ascend_kvcompress`,
-`method` defaults to `triattention`, and `method_config` defaults to an empty
-object. TriAttention requires `stats_path` inside `method_config`. For example:
+TriAttention scores cached keys with calibrated query statistics. The default runtime schedules a private destination when a request becomes eligible. After forward and sampling, the worker copies selected KV into that destination. Once the host accepts the output, the scheduler can commit the shorter physical history. Semantic positions continue to advance. See [selection and transaction boundaries](ascend-adaptation-vs-triattention-vllm.md).
 
-```json
-{
-  "provider": "ascend_kvcompress",
-  "method": "triattention",
-  "method_config": {
-    "stats_path": "/absolute/path/stats.pt",
-    "auto_calibrate": true,
-    "calibration_input_path": "/absolute/path/calibration.txt",
-    "calibration_max_length": 4096,
-    "kv_budget": 8192,
-    "recompute_window": 1024,
-    "position_policy": "v3",
-    "protected_prefix_window": 128,
-    "protected_recent_window": 512,
-    "position_segments": 8,
-    "score_aggregation": "mean",
-    "layer_aggregation": "mean",
-    "score_chunk_size": 8192,
-    "score_layer_stride": 8,
-    "min_output_tokens_for_compression": 64
-  }
-}
-```
+## AoH dynamic window
 
-Unknown fields at the top level and inside TriAttention's `method_config` are
-ignored, including nested extra values. The former `schema_version` field has
-no effect. Method options are passed to the selected backend without a shared
-scalar-only restriction; each method reads and validates the options it uses.
-Unsupported providers/methods, invalid values for recognized options,
-incompatible block alignment and invalid calibration files still raise errors.
-A missing file is generated only when `auto_calibrate` is enabled; see the
-calibration artifact guide.
+The experimental [AoH](https://github.com/ernie-research/AoH) backend supplies its own scheduler and provider. It writes KV during attention. It uses neither query calibration nor a post-sampling compression transaction. See [classification](../usage/calibration.md) and [execution and profiling](../usage/serving.md).
 
-`min_output_tokens_for_compression` is a non-negative requested-output gate.
-When a request's maximum generation is below it, both scheduler and worker skip
-the transaction. `0` preserves the legacy always-eligible behavior; `64` is a
-configured requested-output threshold; qualification is workload-specific.
+**Head assignment.** For each full-attention layer, remove gate rows from the Q projection. FP32 thin QR and a small SVD give the singular values of `KᵀQ`. With normalized singular values `p`, the score is `exp(-∑ p log p)`. Average over Q heads sharing a KV head. The groups with the lowest scores become global, breaking ties by ascending head index. The scheduler uses this table for capacity planning and workers verify the Q/K fingerprint.
 
-The standard runtime has equal 128-token scheduler, attention-manager, and
-kernel-cache blocks. For the explicitly supported Qwen3.5 hybrid, Ascend may
-promote the full-attention manager page to 1,152 or 2,048 tokens while keeping
-128-token kernel blocks. The adapter validates scheduler alignment against
-the LCM of every cache manager, then expands each attention page into 9 or 16
-kernel blocks. The method's maximum physical token count must be divisible by
-the active attention page, not by the cross-group alignment.
+**Visibility.** At query index `i`, let `L = i + 1` and `S = prefix_tokens`. Global heads see all history. For a local head the following budget includes the prefix.
 
-`score_layer_stride=8` uniformly samples six of the 48 calibrated layers for
-selection while all 48 K/V layers are still materialized. Historical qualification is recorded in the frozen method document linked below.
+`W = min(L, max(min_window_tokens, ceil(window_ratio × L)))`
 
-## V3 position policy
+When `W = L` all positions are visible. Otherwise the head sees `[0,S)` and `[L-W+S,L)`. For `L=6000`, `S=128`, minimum 512 and ratio 0.1, the head sees 128 prefix tokens and the newest 472.
 
-`position_policy=global` retains the legacy global top-k behavior. The opt-in
-`v3` policy implements the paper's three-part position treatment:
+**Storage and execution.** Full-attention blocks split into 128-token pages per layer and KV head. Local heads recycle their own fully expired pages. Global heads append. Recompute reconstructs the mapping from semantic pages and the request's block table. Allocation rounds the largest rank requirement up to logical pages.
 
-1. `protected_prefix_window` tokens at the start are always retained.
-2. `protected_recent_window` tokens at the end are always retained.
-3. The middle context is split into `position_segments` equal ranges. The
-   exact global eviction count is distributed proportionally across those
-   ranges, then each range keeps its own highest-scoring tokens.
+On the fast path, prefill uses Ascend fused infer attention with causal or per-row window masks. The prefix and tail share one softmax. If packing exceeds workspace limits, Triton reads pages directly. Leading single-token rows in mixed batches use paged decode. Decode combines the current KV write with split attention and merges partial results. Graph replay uses stable buffers and excludes padding from writes.
 
-The implementation uses integer cumulative quotas, so it always selects
-exactly `kv_budget` positions even when segment lengths are uneven. For
-equal-width middle segments on an NPU, it batches all segment top-k operations
-into one call and caches the small, shape-dependent index plan; uneven or
-zero-quota shapes retain the original per-segment path. This changes execution
-cost, not the quota rule or protected positions.
-
-## Qwen3.5 hybrid path
-
-Qwen3.5-35B-A3B has 40 text layers arranged as ten repetitions of three
-Gated-DeltaNet layers and one full-attention layer. The method binds only full
-attention layers 3, 7, …, 39 and leaves recurrent-state groups unchanged. Its
-256-dimensional heads use partial RoPE over only 64 dimensions. Calibration
-therefore stores `q_pass_mean` for the remaining 192 dimensions. The plugin's
-fused paged-key scorer now adds this direct content dot product to the rotary
-trigonometric score in one NPU kernel; its Torch fallback remains available for
-non-mean aggregation. For historical partial-RoPE checks and paired measurements, see [Frontier benchmarking](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/frontier-benchmarking-0.9.md).
-
-With tensor parallelism, calibration rows are sharded by local KV head and an
-all-reduce maximum synchronizes per-layer scores before selection. TP size must
-divide the model's KV heads. Qwen3.5's `mamba_cache_mode=align` is supported
-through the plugin's transaction-aware cache handling, alongside `none`;
-other hybrid layouts and PP/DP/DCP/PCP remain rejected.
-
-## Method contract
-
-Implement `KVCompressionMethod` from `methods/base.py`:
-
-- `name`: stable registry/configuration name.
-- `runtime_spec`: block-aligned threshold, recompute window, maximum physical
-  length, and destination requirements visible to the scheduler adapter.
-- `compatibility_reasons(worker)`: side-effect-free method checks.
-- `bind_model_runner(runner, layer_caches)`: allocate state after common cache
-  validation.
-- `compress(request)`: synchronously materialize one transaction and return
-  the new physical length, plus optional per-layer lengths.
-
-For requests eligible to cross the method's compression threshold, automatic
-prefix-cache admission caps the reusable prefix at
-`max(0, min(prompt_tokens - 1, prompt_tokens - required_recompute_tokens))`.
-This guarantees that the method's declared trailing query suffix is executed,
-including with chunked prefill. Prompts shorter than the required window
-recompute from token zero. APC-disabled, below-threshold, and output-ineligible
-requests keep the host's original admission path.
-Query-observing methods must declare a recompute window at least as long as
-`query_window_tokens`. With APC enabled, the adapter checks the required host
-lookup hooks at startup and fails closed if they are unavailable.
-
-### Per-layer physical state
-
-`CompressionResult.per_layer_physical_num_tokens` may contain one `(layer_name,
-length)` pair for every bound full-attention layer. Names must be unique and
-exact; lengths must be positive integers no greater than
-`runtime_spec.max_physical_num_tokens`. The scheduler reserves private blocks
-using that declared group maximum. The worker switches the per-layer anchors
-with the same acknowledged transaction and advances each layer's KV write
-slots and attention lengths independently during decode. A later
-`CompressionRequest.per_layer_physical_num_tokens` reports the current lengths
-if the request is compressed again. GDN continues to receive semantic lengths.
-
-`None` and all-equal-to-maximum maps use the established shared metadata path,
-including TriAttention. A method that may return unequal maps must set
-`requires_per_layer_physical_state` before model loading. Eager execution can
-still discover an undeclared unequal result at transaction time; graph capture
-cannot, because every layer needs a distinct address-stable slot buffer before
-the first capture.
-
-The declared path supports eager execution and the validated
-`FULL_AND_PIECEWISE` Ascend FIA update seam. FULL replay rebinds each captured
-attention task by layer name, while piecewise prefill continues through the
-Python observation hooks. With qualified Qwen3.5 MTP2, the adapter also gives
-the auxiliary draft-attention cache its own sequence lengths and slots through
-the speculative common metadata. Rejected draft positions therefore overwrite
-the same per-layer physical slots on the next step. Other graph modes,
-attention backends, speculative methods, and context-parallel attention fail
-closed. CPU contract tests do not qualify an external method for serving.
-
-### Optional query observation
-
-`query_window_tokens` defaults to `0`; existing methods, including
-TriAttention, install no query hooks. A method that sets a positive integer
-must implement `capture_query(layer, query, spans)`,
-`complete_query_observation(observation)`, and
-`discard_query_observation(request_id)`.
-
-`query_layer_indices` defaults to `None`, meaning every bound full-attention
-cache layer. A hybrid speculative runtime may bind an auxiliary draft cache
-that does not execute in the target-model prefill. Query-based methods can
-return the exact target-layer indices they consume; the adapter then observes
-and completes only those layers while the auxiliary cache remains part of the
-materialized per-layer result.
-
-The host calls `capture_query` only for bound full-attention layers during
-prefill. `query` is the attention layer's post-position-encoding query tensor;
-each `QueryBatchSpan` gives one request's half-open row range in that tensor.
-The method owns any retained tensors and should allocate address-stable buffers
-in `bind_model_runner`; it can accumulate the trailing window across chunked
-prefill steps. The host publishes no observation until the complete model
-forward and sampling succeed. On the final prefill step with an authorized
-compression plan, `complete_query_observation` receives the request ID, exact
-`CompressionPlan`, semantic length, requested window length, and participating
-layer indices. The same plan is then present on `CompressionRequest.plan`.
-The method must check that every required layer has a complete window before
-using it. The host calls `discard_query_observation` after compression and on
-request finish, preemption, restart, or failed execution.
-
-The host fails closed when an observing method misses a requested layer during
-a prefill forward, including a graph path that bypasses the Python hook. This
-CPU-tested contract does not qualify any graph mode or external method for
-serving. Graph replay, compatibility, and correctness must be validated on the
-exact host and device stack before enabling such a method.
-
-Methods receive validated cache bindings. They must not mutate scheduler-owned
-request objects or block tables. Returned lengths must be positive, no larger
-than the declared maximum, and cover every layer when per-layer lengths are
-used.
+**TP balancing.** At TP=2 with two KV heads, optional balancing exchanges selected layers' Q, gate, K, V shards and corresponding output projection columns during model loading. The scheduler and all workers use the same permutation. Disk weights and classification remain unchanged. Balancing total global heads across layers can still leave unequal work within one layer.
 
 ## Register another method
 
-In-process registration:
+Provide a callable `create_backend(options, vllm_config, model_shape)` returning a [CompressionBackend](../../src/vllm_ascend_kvcompress/methods/backend.py). Choose one registration route. Within a process, register the factory before method lookup.
 
 ```python
+from my_package.method import create_backend
 from vllm_ascend_kvcompress import register_method
 
-register_method("my_method", create_method)
+register_method("my_method", create_backend)
 ```
 
-External packages may declare:
+For an installed extension, declare the entry point in its package.
 
 ```toml
 [project.entry-points."vllm_ascend_kvcompress.methods"]
-my_method = "my_package.method:create_method"
+my_method = "my_package.method:create_backend"
 ```
 
-Names are lowercase letters, digits, hyphens, or underscores. Duplicate names,
-bad factories, and name mismatches fail closed.
+The [registry](../../src/vllm_ascend_kvcompress/methods/registry.py) trims and lowercases names. Use letters and digits with optional `-` or `_`. Duplicates, mismatched backend names and factories returning a worker method are rejected. Register built-ins through [lazy factories](../../src/vllm_ascend_kvcompress/methods/builtins.py).
 
-## Acceptance checklist
+- Declare the trigger threshold, required suffix, target capacity and minimum output limit in `MethodRuntimeSpec`. Put worker preparation in `prepare_model_load` and return a [KVCompressionMethod](../../src/vllm_ascend_kvcompress/methods/base.py) from `create_method`.
+- With the default provider, `compress(request)` must finish all layer writes and return one `CompressionResult.physical_num_tokens` equal to `runtime_spec.max_physical_num_tokens`. The scheduler owns request and block-table changes.
+- Override `create_provider` and `create_scheduler` for a different lifecycle. Query observation and per-layer physical lengths belong to the explicitly selected, unmaintained [legacy adapter](../../src/vllm_ascend_kvcompress/extensions/legacy.py). New backends should own these extensions.
+- Cover registration, configuration, lifecycle, failure cleanup and numerical behavior in tests. Verify the intended host and workload before making serving or performance claims.
 
-- Read and validate method-owned options; ignore unknown fields.
-- Make all scheduler limits deterministic and block aligned.
-- Validate model, RoPE, calibration, dtype, and cache layout before serving.
-- Materialize every layer before returning from `compress`.
-- Add registry, configuration, transaction, and numerical tests.
-- Run matched compression-off/on correctness, quality, throughput, latency,
-  and HBM acceptance on the exact supported host revisions.
-
-## Historical measurement source
-
-[Original method description and historical conclusions](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.md).
-This page describes the implementation contract, not a current quality or performance guarantee.
-
-For ordinary non-speculative requests, initial compression may occur once prefill is complete and physical KV length reaches the threshold, including a short prompt crossing the threshold during decode. Subsequent compression uses the active anchor to track physical length. MTP remains limited to initial compression at final prefill; initial or repeated decode compression is prohibited to avoid unaccepted speculative tokens. Output-budget gates, private destination blocks and commit acknowledgements remain required.
+The [frozen method description](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b3d2ed2692b5575b5ae77b93fc82e32c9119be8e/archive/mod-targeted-20261023/compress-mixed/snapshot/docs/design/methods.md) preserves earlier API and measurement context.

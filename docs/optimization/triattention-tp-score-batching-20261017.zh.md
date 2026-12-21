@@ -3,20 +3,18 @@
 [English](triattention-tp-score-batching-20261017.md) | 简体中文 |
 [优化记录索引](README.zh.md)
 
-日期：2026-10-17。范围：固定的 Qwen3.5-35B-A3B BF16、TP=2、Ascend 910B2
-宿主上的 0.10.0 源码实现。这是工程记录，不能外推到所有模型、宿主或请求组合。
+本记录对应 2026-10-17 的 0.10.0 源码实验，使用 Qwen3.5-35B-A3B BF16、TP=2 和 Ascend 910B2。
 
 ## 问题与实现
 
-原 TP=2 评分路径
-对每个采样的注意力层分别执行 HCCL MAX 归约。Qwen3.5 采用 stride 2 时，
+原 TP=2 评分路径对每个采样的注意力层分别执行 HCCL MAX 归约。Qwen3.5 采用 stride 2 时，
 一次压缩选择要为五个采样层执行五次 collective。
 
 新实现预分配连续的评分工作区，将各采样层归一化后的评分写入独立行，
 对整个工作区执行一次 HCCL MAX，再沿层轴聚合。MAX 对每个层/token 项独立
 生效，因此合并通信与逐层跨 rank 归约得到相同的结果。Ascend 归一化算子
 使用与 Torch 回退路径一致的最小方差。TriAttention 的校准评分、V3 保护窗口、
-分段配额及全部十个全注意力层的 KV 搬运均保留。实现见
+分段配额及全部十个全注意力层的 KV 搬运均保留。现有实现见
 [method.py](../../src/vllm_ascend_kvcompress/methods/triattention/method.py)
 和[kernels.py](../../src/vllm_ascend_kvcompress/methods/triattention/kernels.py)。
 

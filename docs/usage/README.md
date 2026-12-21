@@ -1,23 +1,17 @@
 # User guide
 
-English | [简体中文](README.zh.md)
+English | [简体中文](README.zh.md) | [Documentation](../README.md)
 
-Follow these guides in order for a first deployment. Choose a package version
-and configuration compatible with the host; the checked-in examples describe
-this source tree and may differ from an older published package. The host
-stack and model weights are separate installations; the plugin package does
-not supply either one.
+The plugin starts disabled. Use the examples from the same checkout as your installed plugin. Provision model weights and the Ascend host separately.
 
-1. [Install and check compatibility](installation.md).
-2. [Choose and enable a configuration](configuration.md).
-3. [Generate or reuse calibration statistics](calibration.md).
-4. [Start a service and verify compression](serving.md).
-5. [Diagnose startup and runtime problems](troubleshooting.md).
+1. [Install and validate](installation.md) the plugin on a compatible host.
+2. [Choose a method and configure activation](configuration.md). Use one activation route per service.
+3. [Prepare the method artifacts](calibration.md) in a location accessible to the service.
+4. [Serve and verify](serving.md) a request that exercises the selected method. If it fails, use [troubleshooting](troubleshooting.md).
 
-The [Qwen3.5-35B-A3B example](../../examples/qwen3.5-35b-a3b-triattention.json)
-targets the validated 1,152-token attention-page layout. Read the page
-alignment note in the configuration guide before using another host layout.
-For measured performance claims, choose the applicable
-[evaluations](../benchmark/README.md) and record evidence in
-[results](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md); a successful request only proves that
-the service works.
+| Method | Prepare | Verify |
+| --- | --- | --- |
+| TriAttention (default) | Model-specific query statistics, generated ahead of time or on first load | A scheduler commit and worker acknowledgement for the same request |
+| AoH (experimental) | Offline head classification for local Qwen3.5 text/MoE weights | Windowed attention on a long sequence with local heads, visible in an AoH profile |
+
+Use [paired evaluations](../benchmark/README.md) for quality and performance claims. A successful request only checks service availability.

@@ -1,54 +1,25 @@
-# TriAttention adaptation for vLLM Ascend
+# TriAttention on Ascend
 
-English | [简体中文](ascend-adaptation-vs-triattention-vllm.zh.md)
+English | [简体中文](ascend-adaptation-vs-triattention-vllm.zh.md) | [Documentation](../README.md)
 
-The scoring idea and V3 position policy derive from the
-[TriAttention paper](https://arxiv.org/abs/2604.04921) and its
-[Apache-2.0 reference](https://github.com/WeianMao/triattention/tree/a4bc3c8f709db60f016ef42c3feb290fd0c00c1b).
-The plugin owns the Ascend paged-cache runtime, transaction protocol, and
-calibration format. It does not copy the reference CUDA runtime kernels. The
-[0.4 design](../archive/design/ascend-adaptation-vs-triattention-vllm-0.4.md)
-is retained for historical comparison.
+The [paper](https://arxiv.org/abs/2604.04921) and [reference implementation](https://github.com/WeianMao/triattention/tree/a4bc3c8f709db60f016ef42c3feb290fd0c00c1b) describe the scoring approach. This plugin implements scoring over paged KV, selection and cache transactions for Ascend. The following lifecycle belongs to the default [TriAttention backend](methods.md).
 
-## Cache and scoring
+## Scoring and selection
 
-The model runner binds dense BF16/FP16 K/V tensors in 128-token kernel blocks.
-Qwen3.5 hybrid cache managers may expose 1,152- or 2,048-token attention pages;
-the plugin checks the actual layout and expands each logical page into 9 or 16
-kernel blocks. It scores only full-attention layers. Gated-DeltaNet state stays
-with the host. Partial RoPE uses the trigonometric score on rotated dimensions
-and a calibrated content dot product on pass-through dimensions. The fused
-paged-key kernel avoids gathering a full contiguous K tensor for the supported
-mean-score path; the Torch fallback covers unsupported kernel shapes. See the
-[method design](methods.md) and [calibration guide](../development/calibration-artifacts.md).
+1. Estimate the relevance of cached keys to future queries using [calibrated statistics](../development/calibration-artifacts.md). The fused mean-score path can read paged keys directly. Operator selection depends on device and dependencies. Inspect the actual selection when comparing kernels.
+2. Sample full-attention layers by stride. Normalize head scores and take the maximum across heads. For tensor parallelism (TP), batch the sampled layers into one elementwise MAX all-reduce, then aggregate across layers by mean or maximum.
+3. Both policies protect configured prefix and recent windows. `global` selects the highest scores across the remaining positions. `v3` divides the middle into segments and apportions evictions by length. Each segment uses the difference between consecutive cumulative integer quotas, so rounding preserves the total budget.
+4. [Selection](../../src/vllm_ascend_kvcompress/methods/triattention/selection.py) returns exactly `kv_budget` positions in original order. Copy their K/V across **all** bound layers, including layers skipped during scoring. Retained keys keep their original RoPE rotation.
 
-V3 selection protects the configured prefix and recent suffix, then assigns
-exact proportional eviction quotas across the middle segments. Every TP rank
-must select the same tokens: ranks synchronize per-layer scores before
-selection. A scoring-layer stride can reduce scoring work, while selected K/V
-tokens are still materialized for every target layer.
+## Transaction boundaries
 
-## Transaction boundary
+1. **Reserve.** After scheduling, check [eligibility](../usage/configuration.md), skip pending requests and unfinished prefill, and reserve private destination blocks disjoint from the source. If space is insufficient, skip this opportunity. Asynchronous scheduling freezes subsequent steps for the request.
+2. **Write.** The worker checks the plan against its own lengths and block table after forward and sampling. It writes the selected KV and records pending state. Source blocks remain readable.
+3. **Commit.** Only an accepted output makes the plan ready. Synchronous scheduling commits before the next scheduling pass. Asynchronous scheduling commits on output acknowledgement and defers source release until already queued batches finish.
+4. **Activate.** When the request runs again, the worker switches its local block table and acknowledges the commit. If semantic length `S` became physical length `P`, the next semantic position `S` maps to slot `P`. Further decode uses offset `S − P` until the next commit. Finishing or preemption discards the associated request state.
 
-The scheduler arms an eligible request and reserves private destination
-blocks. The worker scores current keys and materializes selected K/V after a
-model step. The scheduler commits the corresponding physical-length offset at
-the next barrier and releases old blocks only after already queued batches
-finish. Semantic RoPE positions continue monotonically; only the physical
-attention length and slot mapping shorten. Per-layer state and graph-capture
-write slots are checked so MTP attention caches and recurrent GDN state do not
-receive an unrelated full-attention offset.
+## Prefix caching and speculative decoding
 
-The implementation has bounded support for APC, async scheduling, Qwen3.5
-`mamba_cache_mode=none|align`, TP=2 where KV heads divide, and opt-in real
-MTP2. KV transfer, quantized KV, MLA/local/sliding attention, and PP/DP/DCP/PCP
-remain rejected by startup checks. These are internal host contracts guarded
-by version ranges and tests, not a frozen upstream KV lifecycle API.
+For automatic prefix caching (APC), a prompt meeting both length and output thresholds can reuse at most `max(0, min(prompt_tokens - 1, prompt_tokens - recompute_window))` tokens. The suffix runs through prefill. Shared source blocks retain their original hashes. Compressed destinations stay private.
 
-## Performance evidence boundary
-
-Kernel improvements do not imply a service speedup. The published 0.9 SWE pair
-improved per-user decode P90 but reduced output tokens/s/chip. For any
-optimization claim, select the [evaluation](../benchmark/README.md) that covers
-its workload and reported metrics. See [result scope](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md)
-for the exact 0.9 values.
+Ordinary decode can cross the threshold repeatedly. The experimental [MTP2 guard](../../src/vllm_ascend_kvcompress/host/contracts.py) requires `VLLM_ASCEND_KVCOMPRESS_EXPERIMENTAL_MTP2=1`, [Qwen3.5 hybrid](qwen3.5-35b-a3b-adaptation.md), `mamba_cache_mode=align` and `method=mtp` with exactly two draft tokens and no batch-dependent count. Only the final prefill boundary without scheduled drafts can trigger a first transaction. The matching auxiliary MTP cache follows the selected positions during copying and contributes no target-model scores. Draft KV can roll back, so speculative decode cannot trigger further transactions.

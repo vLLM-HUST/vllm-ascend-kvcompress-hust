@@ -2,18 +2,17 @@
 
 [English](version-history.md) | 简体中文 | [项目简介](../../README.zh.md)
 
-本页记录插件各版本的实现变化。
+[包版本](../../pyproject.toml)标识当前源码，已发布产物需另行核实。当前接口见[方法架构](../design/methods.zh.md)。
+
+## 未发布变更
+
+- 新增实验性 [AoH 动态比例窗口](../design/methods.zh.md#aoh-动态比例窗口)与[个性化回归评测](../benchmark/custom.zh.md)。
 
 ## v0.11.0
 
-- 将压缩后端、共享运行时状态、Ascend 宿主集成和旧扩展适配分层。
-- 使用固定 HUST 源码基座，通过[一键安装脚本](environment-installation.zh.md)
-  配置 `kvcompress-host` 长期环境，后续插件版本共用该环境。
-- 评测入口遵循冻结协议 [`five-datasets-20261113-v1`](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/2fb7d8905584b06df1098042144107282c8916a8/website-publication/data/dataset-standard-v1/standard.json)。`scripts/run_benchmark.sh`
-  读取固定题单；B0 关闭插件，B1 在同一宿主上启用插件。SWE 与 Terminal 回放公开轨迹。
-  见[评测](../benchmark/README.zh.md)。
-
-待发布
+- 分离方法后端、共享运行时状态、宿主集成和旧扩展适配器。
+- 各插件版本共用[固定 HUST 环境](environment-installation.zh.md)。
+- 采用[浦江五数据集评测](../benchmark/pujiang-standard.zh.md)，在同一宿主比较插件关与开，重放 SWE 和 Terminal 公开输入。
 
 ## v0.10.0
 

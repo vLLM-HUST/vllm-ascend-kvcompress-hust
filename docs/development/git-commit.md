@@ -1,38 +1,13 @@
 # Git commit conventions
 
-English | [简体中文](git-commit.zh.md)
-
-This guide summarizes the style observed in the local vLLM-HUST history and
-this repository's release history. vLLM commonly uses a short area prefix such
-as `[Bugfix][Spec Decode]`, `[Perf][HiSparse]`, `[Attention]`, or `[CI]`, followed
-by an imperative summary. This plugin has also used `fix(runtime): ...`,
-`docs(dataset-program): ...`, and `[Release][Ascend] ...`. Keep a consistent,
-reviewable subject instead of mechanically copying a prefix from unrelated
-host code.
+English | [简体中文](git-commit.zh.md) | [Documentation](../README.md)
 
 ## Subject and body
 
-- Use one logical change per commit. State the effect in the imperative mood,
-  preferably within 72 characters. Examples: `perf(triattention): batch TP score
-  reduction` and `docs(benchmark): index procedures and archive 0.9 history`.
-- Use `fix`, `feat`, `perf`, `docs`, `test`, `refactor`, `build`, `ci`, or
-  `release` with a focused scope. A vLLM-style `[Perf][Ascend] ...` subject is
-  also acceptable when it makes the affected area clearer.
-- For a nontrivial fix or optimization, put a blank line after the subject.
-  Explain the previous behavior, the exact change, correctness checks, and
-  measured B0/B1 effect or a link to immutable evidence. Include a benchmark
-  limitation when the result is preliminary. Avoid unsupported speedup claims.
-- Reference issues or PRs in the body when applicable. Release commits identify
-  the exact version and gate evidence; they must not be used to hide unrelated
-  feature work.
+Keep each commit focused on one logical change. Use an imperative subject, preferably within 72 characters. Choose a descriptive scope such as `perf(triattention): batch TP score reduction` or `docs(benchmark): clarify judge inputs`. A project-style prefix such as `[Perf][Ascend]` is also acceptable.
 
-## Before creating a commit
+For nontrivial changes, leave a blank line after the subject. Explain the previous behavior, the change, correctness checks and relevant limitations. Link related issues or reviews. For a performance claim, state the workload, both arms and regressions, and link to immutable [evaluation evidence](../usage/benchmark-originals.md). For a release, name the version and link to the candidate checks.
 
-Inspect `git status` and the complete staged diff. Preserve pre-existing user
-changes. Run the checks relevant to changed code, then `git diff --check`.
-Keep generated model files, raw prompts, logs, credentials, and `dev/` out of
-Git. Before writing a performance claim, select the applicable protocol from
-the [benchmark index](../benchmark/README.md), follow its comparison rules,
-and link the result evidence in the commit body. Set the author identity from
-the maintainer's instruction or repository-local Git configuration. Never
-invent an author identity or amend/push a commit without authorization.
+## Before committing
+
+Review `git status` and `git diff --cached`, preserve existing work and run the [relevant checks](../../CONTRIBUTING.md) plus `git diff --check`. Exclude generated artifacts, prompts, logs, credentials and `dev/`. Use the maintainer-specified identity or repository-local Git configuration. Obtain authorization before amending, pushing or publishing.

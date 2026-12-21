@@ -1,44 +1,25 @@
-# 面向 vLLM Ascend 的 TriAttention 适配
+# TriAttention 昇腾适配
 
-[English](ascend-adaptation-vs-triattention-vllm.md) | 简体中文
+[English](ascend-adaptation-vs-triattention-vllm.md) | 简体中文 | [文档导航](../README.zh.md)
 
-评分思想和 V3 位置策略来自
-[TriAttention 论文](https://arxiv.org/abs/2604.04921)及其
-[Apache-2.0 参考实现](https://github.com/WeianMao/triattention/tree/a4bc3c8f709db60f016ef42c3feb290fd0c00c1b)。
-本插件自行实现 Ascend 分页缓存运行时、事务协议与校准格式，没有复制参考 CUDA
-运行算子。[0.4 历史设计](../archive/design/ascend-adaptation-vs-triattention-vllm-0.4.zh.md)
-保留供对照。
+[论文](https://arxiv.org/abs/2604.04921)和[参考实现](https://github.com/WeianMao/triattention/tree/a4bc3c8f709db60f016ef42c3feb290fd0c00c1b)提供评分思路。插件针对昇腾分页 KV 实现评分、选择和缓存事务。以下流程适用于默认的 [TriAttention 后端](methods.zh.md)。
 
-## 缓存与评分
+## 评分与选择
 
-模型运行器绑定 128-token 内核块中的稠密 BF16/FP16 K/V 张量。Qwen3.5 混合
-缓存管理器可使用 1,152 或 2,048-token 注意力页；插件核对实际布局，将每个
-逻辑页展开成 9 或 16 个内核块。只评分全注意力层；Gated-DeltaNet 状态仍归
-宿主管理。部分 RoPE 的旋转维度使用三角评分，直通维度加入校准内容点积。
-受支持的 mean-score 路径用融合分页键算子，避免先把完整 K 收集成连续张量；
-其他形状可使用 Torch 回退路径。详见[方法设计](methods.zh.md)与
-[校准指南](../development/calibration-artifacts.zh.md)。
-
-V3 选择保护设定的前缀和最近后缀，再按精确比例向中间各段分配驱逐配额。
-TP 各 rank 必须选择相同 token，因此在选取前同步逐层评分。评分层步长可降低
-打分工作，但所有目标层仍物化被选中的 K/V。
+1. 用[校准统计](../development/calibration-artifacts.zh.md)估计缓存 Key 对未来 Query 的重要程度。融合均值评分路径可以直接读取分页 Key。算子选择取决于设备和依赖，比较内核时应检查实际执行路径。
+2. 按步长抽取全注意力层。归一化各头分数后取头间最大值。张量并行（TP）时，对采样层合并执行一次逐元素 MAX all-reduce，再对层求均值或最大值。
+3. 两种策略都保护配置的前缀和最近窗口。`global` 在其余位置全局择优。`v3` 把中间区域分段，按长度分配驱逐数。每段取相邻累计整数配额的差，避免独立舍入改变总预算。
+4. [位置选择](../../src/vllm_ascend_kvcompress/methods/triattention/selection.py)按原顺序返回恰好 `kv_budget` 个位置。对**全部**绑定层复制对应 K/V，包括未参与评分的层。保留的 Key 沿用原有 RoPE 旋转。
 
 ## 事务边界
 
-scheduler 为符合条件的请求预留私有目标块；worker 在模型步骤后评分并物化
-所选 K/V。下一调度屏障提交相应物理长度 offset，已排队批次结束后才释放旧块。
-语义 RoPE 位置继续单调增长，缩短的只有物理 attention 长度与 slot mapping。
-逐层状态和图捕获写入 slot 会接受检查，避免 MTP 注意力缓存或 GDN 循环状态
-错误套用全注意力 offset。
+1. **预留。** 调度后检查[触发条件](../usage/configuration.zh.md)，跳过已有待确认事务的请求和未完成的预填充。预留与源块不重叠的私有目标块，空间不足则跳过本次机会。异步调度暂时冻结该请求的后续步骤。
+2. **写入。** 前向和采样后，worker 用本地长度与块表核对计划，写入所选 KV 并记录待确认状态。源块仍然可读。
+3. **提交。** 宿主接受输出后计划才可提交。同步模式在下次调度前提交。异步模式在输出确认后提交，等已排队批次结束再释放源块。
+4. **生效。** 请求再次调度时，worker 切换本地块表并确认提交。若语义长度 `S` 对应压缩后的物理长度 `P`，下一个语义位置 `S` 写入槽位 `P`。后续解码沿用偏移 `S − P`，直至下一次提交。结束或抢占时清理相关请求状态。
 
-实现对 APC、异步调度、Qwen3.5 的 `mamba_cache_mode=none|align`、KV 头数
-可整除时的 TP=2，以及显式开启的真实 MTP2 提供有边界支持。KV transfer、量化
-KV、MLA/local/sliding attention 与 PP/DP/DCP/PCP 仍在启动检查中拒绝。
-这些是由版本范围和测试保护的宿主内部契约，不是上游冻结的 KV 生命周期 API。
+## 前缀缓存与投机解码
 
-## 性能证据边界
+自动前缀缓存（APC）开启且提示词长度与请求输出上限都达到门槛时，最多可复用 `max(0, min(prompt_tokens - 1, prompt_tokens - recompute_window))` 个 token。剩余后缀执行预填充。共享源块保留原哈希，压缩后的目标块保持私有。
 
-算子加速不能推导服务加速。已发布 0.9 的 SWE 配对逐用户解码 P90 提升，
-但每卡输出 token/s 下降。优化结论须选择覆盖相应负载和指标的
-[评测](../benchmark/README.zh.md)。0.9 精确数值见
-[结果范围](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.zh.md)。
+普通解码可以多次达到阈值。[实验性 MTP2 检查](../../src/vllm_ascend_kvcompress/host/contracts.py)要求 `VLLM_ASCEND_KVCOMPRESS_EXPERIMENTAL_MTP2=1`、[Qwen3.5 混合模型](qwen3.5-35b-a3b-adaptation.zh.md)、`mamba_cache_mode=align`、`method=mtp`，固定两个草稿 token，不能随批大小变化。只允许在未调度草稿的最后一个预填充步骤首次压缩。匹配的 MTP 辅助注意力缓存跟随目标层搬运，不参与目标模型评分。草稿 KV 可能回退，投机解码期间无法触发压缩。

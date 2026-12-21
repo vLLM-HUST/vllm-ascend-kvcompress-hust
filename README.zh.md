@@ -2,8 +2,9 @@
 
 [English](README.md) | 简体中文
 
-面向 vLLM-HUST 与 vLLM-Ascend-HUST 的独立 TriAttention KV-cache 压缩插件，
-在 Ascend NPU 上通过校准评分与 V3 位置策略压缩 KV 缓存。
+面向 vLLM-HUST 与 vLLM-Ascend-HUST 的独立 KV 缓存压缩插件。
+默认方法为 TriAttention，也可选择实验性的 [AoH 动态比例窗口](docs/design/methods.zh.md#aoh-动态比例窗口)，
+在 Prefill 和 Decode 中按 KV 头保留完整历史或动态窗口。
 插件默认关闭，通过 Extension Manager 或显式配置启用。
 
 版本变化见[版本记录](docs/development/version-history.zh.md)。
@@ -20,11 +21,11 @@
   （[@Seas0](https://github.com/Seas0)）
 
 团队同意持续维护 vLLM-HUST、vLLM-Ascend-HUST 兼容性，并通过 vLLM-HUST
-Extension Manager 发布。本项目是 CGCL 维护的独立插件，不是宿主内置代码。
+Extension Manager 发布。本项目由 CGCL 独立维护。
 
 ## 来源与可再分发范围
 
-评分方法改编自 [TriAttention](https://github.com/WeianMao/triattention) 提交
+TriAttention 评分方法改编自 [TriAttention](https://github.com/WeianMao/triattention) 提交
 [`a4bc3c8f`](https://github.com/WeianMao/triattention/tree/a4bc3c8f709db60f016ef42c3feb290fd0c00c1b)
 及论文 [*TriAttention: Efficient Long Reasoning with Trigonometric KV
 Compression*](https://arxiv.org/abs/2604.04921)。Ascend 分页 KV 运行时为重新实现，
@@ -37,154 +38,43 @@ wheel/sdist。仓库中仅供开发使用的统计产物缺少完整模型/数�
 
 ## 宿主兼容范围
 
-主源码栈固定在[宿主锁文件](requirements/ascend-host.json)，环境名不随插件版本变化。
+匹配的 HUST 源码提交、Python 环境、Triton-Ascend 和工具链见[宿主锁文件](requirements/ascend-host.json)。[扩展清单](src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json)声明发现入口和宿主约束。插件还依赖由[宿主契约测试](tests/test_current_host_contract.py)检查的 v1 调度器和运行器内部接口。版本匹配后仍需验证实际部署。
 
-| 组件 | 支持版本 | 已验证快照 |
-| --- | --- | --- |
-| vLLM-HUST / `vllm` | `>=0.29.1.post1.dev0,<0.30` | `ebfcfba650`（`0.29.1.post1.dev456+gebfcfba65.empty`） |
-| vLLM-Ascend-HUST / `vllm-ascend` | `>=0.25.1rc2.dev0,<0.26` | `7c8ec865a1`（`0.25.1rc2.dev774+hust.20260903.4.g7c8ec865a`） |
-| Extension Manager | `>=0.3,<0.4` | Manifest 0.3 契约 |
-| Python | `>=3.10,<3.15` | 3.11.16 |
+## 快速开始
 
-标准验收拓扑仍为单 Ascend NPU、v1 调度器与 `NPUModelRunner`、单一全注意力
-KV 组、block size 128、稠密 BF16/FP16 K/V。Qwen3.5 text/MoE 混合模型额外支持
-一个全注意力组加 Gated-DeltaNet 状态组，支持 `mamba_cache_mode=none` 或
-`align`；只有 TP
-大小可整除 KV 头数时才允许张量并行（Qwen3.5-35B-A3B 为 TP=2）。已验证的
-Ascend 宿主使用由布局决定的跨组 scheduler 对齐、1,152 或 2,048-token
-全注意力页，以及 128-token attention 内核缓存块；插件会校验实际报告的粒度，
-并把每个逻辑页展开为 9 或 16 个内核块。其他组合在启动阶段拒绝。manifest 使用稳定的
-`vllm.general_plugins` 发现入口；当前宿主没有冻结的原生 KV 生命周期 API，因此
-通过窄版本范围与契约测试保护内部适配点。
-
-## 独立安装、启用、禁用和卸载
-
-分步骤部署请阅读[用户指南](docs/usage/README.zh.md)：安装、配置、校准、
-服务验证与故障排查。
-
-先安装成套锁定的宿主栈，再安装发布包。插件 wheel 特意不把 `vllm` 和
-`vllm-ascend` 声明为 Python 包依赖：这些硬件相关包必须作为一套经过验证的运行时
-统一部署；宿主兼容范围由 Extension Manager 清单和启动检查约束。这样安装插件时
-也不会让 pip 重新解析已经部署好的整套宿主环境。
-
-固定使用 HUST Triton-Ascend `3.6.0+gitf5e142a9`，其元数据允许 `numpy>=1.26.4,<2.3`，
-配合 NumPy 2.2.6。公共 wheel 的依赖契约不同。
-在固定 HUST 基座上使用[一键安装脚本](docs/development/environment-installation.zh.md)配置插件环境。
-
-先部署匹配的宿主栈，将 `KVCOMPRESS_PLUGIN_VERSION` 设为与宿主兼容的
-已发布插件版本，再安装且不重新解析硬件相关依赖：
+1. 在兼容宿主上[安装发布包](docs/usage/installation.zh.md)，或准备[源码环境](docs/development/environment-installation.zh.md)。
+2. 复制[稠密模型 TriAttention 示例](examples/triattention.json)、[Qwen3.5 TriAttention 示例](examples/qwen3.5-35b-a3b-triattention.json)或 [AoH 示例](examples/aoh.json)。设置[方法选项](docs/usage/configuration.zh.md)，[准备对应产物](docs/usage/calibration.zh.md)。
+3. 使用源码环境时，让服务进程可见两张 NPU，在仓库根目录按以下示例启动 TriAttention。选择与实际注意力页大小匹配的本地配置。
 
 ```bash
-python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION}"
+export VLLM_ASCEND_KVCOMPRESS_CONFIG=/absolute/path/to/qwen35-triattention.json
+scripts/set_env.sh run b1 -- vllm serve /path/to/Qwen3.5-35B-A3B \
+  --tensor-parallel-size 2 --dtype bfloat16 --block-size 128 \
+  --no-enable-prefix-caching --no-async-scheduling
 ```
 
-全新环境需先从项目组认可的软件源单独安装 `vllm-hust-ext`，再执行上述命令。
-源码/插件测试也应先准备锁定宿主栈，再执行
-`python -m pip install --no-deps .`。
-
-复制 [examples/triattention.json](examples/triattention.json)，将 `stats_path`
-改为产物保存位置。若文件不存在，启用后的插件会在 vLLM 加载服务权重前生成
-模型匹配的统计，原子保存并释放临时模型，然后继续启动。生产环境应设置
-`calibration_input_path`，指向许可清晰、具有代表性的 UTF-8 语料；内置文本仅用于
-bootstrap。然后执行：
-
-```bash
-vllm-hust-ext extension validate org.vllm-hust.ascend-kvcompress
-vllm-hust-ext extension configure org.vllm-hust.ascend-kvcompress \
-  --file /absolute/path/triattention.json
-vllm-hust-ext extension enable org.vllm-hust.ascend-kvcompress
-vllm-hust-ext extension status org.vllm-hust.ascend-kvcompress
-
-export VLLM_PLUGINS=ascend,ascend_kvcompress
-vllm-hust-ext run -- vllm serve /path/to/model \
-  --block-size 128 --no-enable-prefix-caching --no-async-scheduling
-```
-
-若未设置 `VLLM_PLUGINS`，vLLM 会发现全部已安装插件；但本插件在 Manager 或
-直接启用标志激活前保持惰性。切换状态前先停止所有宿主进程：
-
-```bash
-vllm-hust-ext extension disable org.vllm-hust.ascend-kvcompress
-vllm-hust-ext extension forget org.vllm-hust.ascend-kvcompress
-python -m pip uninstall vllm-ascend-kvcompress-hust
-```
-
-上述操作仅改变插件包和 Manager 状态，不修改宿主代码。源码环境安装见
-[环境指南](docs/development/environment-installation.zh.md)，隔离 wheel 流程见
-[打包与发布](docs/development/packaging-and-release.zh.md)。
-
-不经过 Manager 的开发启用方式：
-
-```bash
-export VLLM_PLUGINS=ascend,ascend_kvcompress
-export VLLM_ASCEND_KVCOMPRESS_ENABLED=1
-export VLLM_ASCEND_KVCOMPRESS_CONFIG=/absolute/path/triattention.json
-vllm serve /path/to/model --block-size 128 --no-enable-prefix-caching
-```
-
-取消两个 `VLLM_ASCEND_KVCOMPRESS_*` 变量并重启即可禁用。
-
-Qwen3.5-35B-A3B 使用专用的
-[Qwen3.5 示例配置](examples/qwen3.5-35b-a3b-triattention.json)与 TP=2。服务加载
-权重前，临时校准模型会自动分布到可见 NPU。详见
-[Qwen3.5 适配说明](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)。较早宿主快照的
-GDN 自定义算子仍使用旧式 `int[]` 元数据 ABI，需 `--enforce-eager` 与显式
-`VLLM_ASCEND_KVCOMPRESS_QWEN_GDN_LIST_COMPAT=1` 兼容桥；同步后的宿主已暴露
-Tensor ABI，且无需 `--enforce-eager` 即完成 FULL_AND_PIECEWISE 图捕获。
-兼容桥仅在精确旧 schema 上生效，不修改任一宿主仓库。
+Manager 和 AoH 示例见[服务与验证](docs/usage/serving.zh.md)。源码启动器回退时，停止服务，将 `run b1` 换为 `run b0` 并重启。Manager 或直接启用方式按[配置与启停](docs/usage/configuration.zh.md)禁用。禁用后如需卸载，在对应环境执行 `python -m pip uninstall vllm-ascend-kvcompress-hust`。
 
 ## 运行时
 
-TriAttention 保留校准评分、V3 的前缀/最近窗口保护和中间分段比例配额。
-Qwen3.5 只评分十个全注意力层；Gated-DeltaNet 状态仍由宿主管理。
-scheduler 与 worker 在步骤边界提交压缩事务，保持语义 RoPE 位置，同时缩短
-物理 KV 长度。详见[方法设计](docs/design/methods.zh.md)和
-[Qwen3.5 适配](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)。
+TriAttention 抽取部分全注意力层评分，通过私有块事务在全部绑定层搬运选中的 KV。AoH 在注意力执行时按头管理可见范围和存储。对于 [Qwen3.5 混合模型](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)，两种方法都保留语义 RoPE 位置和宿主管理的 GDN 状态。详见[方法架构](docs/design/methods.zh.md)。
 
 ## 冲突矩阵
 
-| 功能 | 实现状态 | 行为 |
+| 功能 | TriAttention | AoH（实验性） |
 | --- | --- | --- |
-| Prefix cache | 本地 C4 配对协议有效 | 私有目标块保留共享源块哈希 |
-| Speculative decoding | 实验性 | 显式 MTP2 完成 SWE 两侧 900 秒窗口且有真实接受率；默认启动保护仍生效 |
-| KV transfer / 分离式 P/D | 冲突 | 启动拒绝 |
-| 量化 KV | 冲突 | 启动拒绝，仅支持稠密 BF16/FP16 |
-| Qwen3.5 全注意力 + Gated-DeltaNet 混合架构 | 实验支持 | `mamba_cache_mode=none` 或 `align`；仅全注意力 KV 使用压缩后的物理长度，Gated-DeltaNet 保持语义长度 |
-| 其他 hybrid / MLA / sliding / local attention | 冲突 | 启动拒绝 |
-| 异步调度 | 合并后官方 C4 配对协议有效 | 匹配模型输出后才提交；已排队批次结束前保留源块 |
-| TP > 1 | 条件支持 | 必须整除 KV 头数；各 rank 同步评分 |
-| PP/DP/DCP/PCP > 1 | 冲突 | 启动拒绝 |
-| BidKV 或其他调度器 | 冲突 | 要求标准 v1 调度器；拒绝实际启用的平衡调度 |
-| 已移除的 Prefix Router、KV Tiering、KNorm、PyramidKV Ascend、SliceGPT | 未集成 | 不导入、不假设原宿主代码存在 |
-| 其他通用插件 | 未验证 | 使用显式 allowlist 并独立验证组合 |
+| 模型 | 支持的稠密注意力模型和 Qwen3.5 text/MoE 混合模型 | 本地 Qwen3.5 text/MoE |
+| 前缀缓存 | 私有目标块写入，预填充保留必需后缀 | 关闭 |
+| 投机解码 | 仅支持满足约束且[显式开启的 MTP2](docs/design/ascend-adaptation-vs-triattention-vllm.zh.md) | 关闭 |
+| 异步调度 | 接受输出后提交，已排队批次延迟释放源块 | 在注意力计算中写入 KV |
+| 张量并行 | TP 大小必须整除 KV 头数 | 同样要求，分头均衡另有限制 |
+
+两种路径都要求稠密 BF16/FP16 KV 和受支持的全注意力缓存组。不支持 KV transfer、量化 KV、MLA、实际启用的平衡调度及大于 1 的 PP/DP/DCP/PCP。详见[宿主约束](src/vllm_ascend_kvcompress/host/contracts.py)与[故障排查](docs/usage/troubleshooting.zh.md)。
 
 ## 配置与验收
 
-通用示例采用 8192-token 预算、1024-token 重算窗口、V3 的 128/512-token
-前缀/最近保护、8 个位置分段、8192-token 评分分块、每八层评分一次，并在请求
-输出少于 64 token 时绕过压缩。Qwen3.5 示例以 stride 2 采样十个
-全注意力层，采用 4608-token 预算和 2048-token 请求输出门槛。KV
-相关 token 数必须为 block size 128 的正整数倍。若 Qwen3.5 的全注意力页被提升为
-1,152 或 2,048 token，`kv_budget` 还必须能被当前注意力页大小整除；不要求
-能被 scheduler 的跨组对齐粒度整除。
+配置和使用见[文档导航](docs/README.zh.md)，开发检查见[贡献指南](CONTRIBUTING.zh.md)，候选验收见[打包与发布](docs/development/packaging-and-release.zh.md)。在目标宿主上验证数值行为、质量、性能与 HBM 占用后再作结论。
 
-- [文档导航（当前与历史）](docs/README.zh.md)
-- [2026-09-20 历史工程验证记录](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/validation.zh.md)
-- [历史 V4.6 派生测试要求](docs/archive/benchmark/kv-compress-test-requirements.zh.md)
-- [历史 A2/A3 规程](docs/archive/benchmark/benchmarking.zh.md)
-- [历史公开长上下文 Benchmark](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/public-long-context-benchmarks.zh.md)
-- [Qwen3.5-35B-A3B 适配](docs/design/qwen3.5-35b-a3b-adaptation.zh.md)
-- [评测](docs/benchmark/README.zh.md)
-- [打包与发布](docs/development/packaging-and-release.zh.md)
-- [优化记录](docs/optimization/README.zh.md)
-- [方法扩展 API](docs/design/methods.zh.md)
-- [校准产物](docs/development/calibration-artifacts.zh.md)
+## MOD 元数据
 
-```bash
-VLLM_PLUGINS='' TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -m pytest -q
-python -m ruff check src tests scripts
-python -m ruff format --check src tests scripts
-```
-
-NPU 候选版本还必须在声明的精确宿主栈上通过数值 smoke 以及长上下文质量、性能与
-HBM 矩阵。
+[MOD_METADATA.json](MOD_METADATA.json) 记录仓库身份、责任人、启用与回退方式及证据范围。各项结果仅适用于记录的负载和产物版本。

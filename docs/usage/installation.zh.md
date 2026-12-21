@@ -1,37 +1,28 @@
 # 安装与兼容性
 
-[English](installation.md) | 简体中文 | [用户指南](README.zh.md)
+[English](installation.md) | 简体中文 | [使用指南](README.zh.md)
 
-## HUST 基座与插件环境
+以下两种安装方式任选其一。先准备昇腾宿主、驱动与模型文件。Qwen3.5-35B-A3B BF16 示例使用两张匹配的 NPU。
 
-使用固定 HUST 源码基座和长期目录名 `kvcompress-host`。
-准备好匹配的持久 Python 3.11 基座及 CANN/ATB 后，一键安装：
+## 从源码开发
+
+从仓库根目录按[环境指南](../development/environment-installation.zh.md)安装。脚本在已构建的 HUST 基座上创建独立环境，安装 Manager 与可编辑的当前插件，并核对[宿主锁文件](../../requirements/ascend-host.json)。准备阶段可用 `scripts/set_env.sh run b0 -- COMMAND` 在插件关闭时执行命令。此路径无需再安装发布包。
+
+## 安装已发布的 wheel
+
+在宿主 Python 环境中安装兼容的 Extension Manager（`>=0.3,<0.4`）。将 `MANAGER_WHEEL` 指向可信来源的本地 wheel，例如[锁定版本的发布包](https://github.com/vLLM-HUST/extension-manager/releases/tag/v0.3.0)。将 `KVCOMPRESS_PLUGIN_VERSION` 设为与宿主匹配的已发布版本。插件 wheel 依赖宿主提供硬件软件栈。
 
 ```bash
-export KVCOMPRESS_BASE_PYTHON=/path/to/persistent/hust-base/bin/python
-bash scripts/set_env.sh install b1 --fla-wheel /path/to/the-locked-fla.whl
-scripts/set_env.sh check b1
+python -m pip install "$MANAGER_WHEEL"
+python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION:?}"
 ```
 
-脚本核对源码提交和版本，补齐插件独立环境，再安装当前插件。
-基座前提、seed 复用、配置覆盖和依赖审计见[环境指南](../development/environment-installation.zh.md)。
-Qwen3.5 BF16 还需要两张匹配的 NPU。
+## 检查安装
 
-## 安装 Manager 和插件
-
-从 [0.3.0 发布 wheel](https://github.com/vLLM-HUST/extension-manager/releases/tag/v0.3.0)
-将 Extension Manager 安装到与宿主**相同的 Python 环境**。
-将 `KVCOMPRESS_PLUGIN_VERSION` 设为与宿主兼容的已发布版本，然后安装，
-不重新解析硬件栈：
+在选定的环境中执行。源码环境可在命令前加 `scripts/set_env.sh run b0 --`。
 
 ```bash
-python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION}"
 vllm-hust-ext extension validate org.vllm-hust.ascend-kvcompress
 ```
 
-`validate` 检查已安装扩展的 manifest。完成配置和启用后再运行更严格的
-`extension check`。若出现版本错误，应先安装匹配的宿主栈，不能仅跳过检查。
-源码可编辑安装需先准备宿主环境，再在仓库内执行
-`python -m pip install --no-deps -e .`。
-
-下一步是[配置](configuration.zh.md)。
+[清单](../../src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json)声明发现入口和宿主约束。`validate` 检查清单，启动时还会检查宿主内部接口、模型布局与缓存。多卡 TriAttention 校准需按[环境指南](../development/environment-installation.zh.md)准备 `calibration` 额外依赖。下一步是[配置](configuration.zh.md)。
