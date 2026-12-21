@@ -1,36 +1,25 @@
-# Benchmark originals
+# Benchmark originals and evidence
 
-## Leaderboard and mixed historical results
+English | [简体中文](benchmark-originals.zh.md) | [Documentation](../README.md)
 
-[History manifest](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/manifest.json)
-preserves the former result directories. HTML reads pinned benchmark JSON; local checks use:
+Use the [historical results index](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md) for older measurements. [BENCHMARK_ORIGINALS.json](../../BENCHMARK_ORIGINALS.json) pins the original manifests, document links and checksums. A historical result retains the exact implementation, model, host and workload that produced it.
+
+## Retain a new run
+
+1. Save the workload plan, input hashes, exact host and plugin revisions, model identity, configuration and device mapping with the local results under `../.benchmarks/results/`. Include incomplete runs, regressions, service logs and the definition of each metric.
+2. Before sharing, remove secrets and private inputs and check [redistribution boundaries](../development/ownership-and-licensing.md). Keep raw evidence and historical measurement narratives in [vllm-hust-benchmark](https://github.com/vLLM-HUST/vllm-hust-benchmark). Local outputs alone do not establish publication.
+3. In the plugin repository retain the procedure, implementation, synthetic fixtures and immutable links with checksums. Keep separate profiles and baseline identities distinct.
+
+## Retrieve and verify pinned originals
+
+From the repository root choose an empty or nonexistent directory outside the checkout. If you have already verified a copy, set the variable to that directory and skip the download.
 
 ```bash
-python scripts/fetch_benchmark_originals.py /absolute/external/originals
 export VLLM_HUST_BENCHMARK_ORIGINALS=/absolute/external/originals
-python -m pytest tests/test_leaderboard.py tests/test_benchmark_inputs.py
+python scripts/fetch_benchmark_originals.py "$VLLM_HUST_BENCHMARK_ORIGINALS"
+python -m pytest -q tests/test_original_custody.py tests/test_document_custody.py \
+  tests/test_leaderboard.py tests/test_benchmark_inputs.py
 python scripts/kvcompress_leaderboard.py --check
 ```
 
-Rebuilding requires new external `--output` and `--frontier-output` files. Missing or changed inputs
-fail closed. Kernel rows with only a method-code reference remain method-only, not recovered timings.
-
-This bounded collection is preserved by the benchmark repository. Original versions, failures,
-negative results and diagnostic scope remain unchanged; migration is not new runtime acceptance.
-Other historical collections are not declared migrated by this change.
-
-- [Original manifest 1](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/b36edbc7698e3ca188904d0e20495ed2924a8525/archive/mod-targeted-20261023/compress/manifest.json)
-
-Download and verify each original into an empty directory outside the source checkout:
-
-```bash
-python scripts/fetch_benchmark_originals.py /absolute/external/originals
-```
-
-The downloader checks the pinned manifest and each file's length and SHA256, rejects unsafe paths
-and never executes archived code. CI repeats the readback and rejects the migrated paths returning
-to Git. Fixed benchmark originals and unchanged source Git history preserve recoverability.
-
-[compress-release](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/5eeccc2d69b2c4a634e273a9f926584c8d252cf7/archive/mod-targeted-20261023/compress-release/manifest.json) — Historical bilingual release guides and LICENSE; paired JSON direct links are checksum-bound. Original failures remain unchanged.
-
-[Historical host records / 历史宿主安装记录](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/4792d99508627b969fbf61449adb2a53d229f071/archive/mod-targeted-20261023/compress-host/manifest.json) — byte-preserved bilingual originals and LICENSE; legacy local wheel consumers remain unresolved.
+The [downloader](../../scripts/fetch_benchmark_originals.py) validates each manifest, file length and SHA-256, rejects unsafe paths and writes files without executing them. Missing or altered bytes fail verification. Rebuilding historical aggregates requires fresh external `--output` and `--frontier-output` files. Keep missing measurements marked as missing.

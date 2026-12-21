@@ -1,50 +1,47 @@
-# Calibrate query statistics
+# Prepare method artifacts
 
 English | [简体中文](calibration.zh.md) | [User guide](README.md)
 
-TriAttention scores cached keys using query statistics bound to the model.
-The statistics file is generated per model, tokenizer, revision, and local
-checkpoint manifest. Do not copy a file from another checkpoint just because
-the architecture name is the same. Model weights, calibration text, and the
-resulting `.pt` artifact are not included in the plugin distribution.
+Prepare only the artifact for the [selected method](configuration.md). Run commands in the host environment from the repository root. For the source overlay, prefix Python or calibration commands with `scripts/set_env.sh run b0 --`. Keep generated files outside the model directory and out of Git.
 
-## Automatic first startup
+```bash
+export MODEL=/path/to/Qwen3.5-35B-A3B
+```
 
-Keep `auto_calibrate=true` and set `stats_path` to a missing path under a
-writable directory. The enabled plugin locks the path, loads a temporary
-Transformers model, creates and validates the statistics, writes the file
-atomically, releases the temporary model, then loads the serving model.
-Subsequent starts reuse the artifact after checking its binding. An existing
-invalid or mismatched file causes startup to fail; automatic mode does not
-silently overwrite it.
+## TriAttention query statistics
 
-For Qwen3.5-35B-A3B BF16, expose two NPUs; automatic calibration distributes
-the temporary model across them. With local model files, set
-`calibration_local_files_only=true`. The built-in text supports initial
-integration checks. For real deployments, set `calibration_input_path` to a
-licensed, representative UTF-8 corpus and record its hash.
+**Automatic generation.** Set `stats_path` to a file in a writable directory. With `auto_calibrate=true` (default), a worker generates missing statistics under a file lock before loading serving weights. Other workers reuse the result. A failed validation stops startup without replacing the file.
 
-## Pre-generate an artifact
+Use `calibration_input_path` for a representative, licensed UTF-8 corpus. The built-in text is for integration checks. `calibration_local_files_only=true` restricts model and tokenizer loading to local files. With TP > 1, the temporary model uses Accelerate's automatic device map. Expose both NPUs for the BF16 example.
 
-Pre-generation avoids a long first service startup and allows a read-only
-service account. For Qwen3.5-35B-A3B:
+**Offline generation.** To avoid calibration during startup or allow read-only access by the service account, use the CLI with the same model, tokenizer and revisions as the service.
 
 ```bash
 vllm-ascend-kvcompress-calibrate \
-  --model /path/to/Qwen3.5-35B-A3B \
-  --input /path/to/licensed-calibration.txt \
-  --output /path/to/qwen35-stats.pt \
-  --max-length 4096 \
-  --device-map auto \
-  --dtype bfloat16 \
-  --attn-implementation eager \
-  --local-files-only
+  --model "$MODEL" --input /path/to/licensed-calibration.txt \
+  --output /path/to/qwen35-stats.pt --max-length 4096 \
+  --device-map auto --dtype bfloat16 \
+  --attn-implementation eager --local-files-only
 ```
 
-Point `stats_path` at this file and set `auto_calibrate=false` if startup
-must never generate data. Keep `--model` and service model identity consistent.
-Create a new candidate path when changing checkpoint or corpus. The CLI
-`--force` flag replaces an existing file; use it only when that replacement
-is intentional. Review the [artifact format and binding rules](../development/calibration-artifacts.md)
-before distributing a calibrated deployment, and run an application quality
-check after changing the corpus.
+Set `stats_path` to that output and `auto_calibrate=false` to require a prebuilt file. The CLI reuses an existing valid file unless `--force` is supplied. Use a fresh path when changing weights, tokenizer or corpus. [Artifact checks](../development/calibration-artifacts.md) cover only part of that provenance.
+
+| Generation option | Default | Constraint |
+| --- | --- | --- |
+| `calibration_max_length` | 4096 | Token limit, at least 128 |
+| `calibration_device` | `auto` | Worker device or an explicit device such as `npu:0` |
+| `calibration_attn_implementation` | `eager` | Also accepts `sdpa` or `flash_attention_2` if supported by the host |
+| `calibration_local_files_only` | `false` | Set to `true` for local loading |
+
+## AoH head classification
+
+Use the local `config.json` and original safetensors weights. Choose a fresh output directory to avoid overwriting an existing table.
+
+```bash
+python -m vllm_ascend_kvcompress.methods.aoh.classification \
+  --model "$MODEL" --output dev/aoh-qwen35
+```
+
+Set `table_dir` to this directory. The [example](../../examples/aoh.json) uses a path relative to each process's working directory. Use an absolute path if processes start elsewhere. Keep `eff_rank.npy`, `eff_rank_kv.npy`, `head_classification.npy` and `metadata.json` together. The scheduler needs the table at startup. Workers also verify the Q/K fingerprint before loading weights.
+
+In `head_classification.npy`, 1 denotes a global head and 0 a local head. By default, half of each layer's KV heads (rounded up) are global. For this two-head model, `--global-heads 2` gives an all-global control. Optionally record a full upstream SHA with `--upstream-commit`. Regenerate after a weight change. Continue to [serving](serving.md).

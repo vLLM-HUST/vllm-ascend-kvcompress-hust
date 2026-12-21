@@ -1,0 +1,84 @@
+{
+  "profile_id": "five-datasets-fast-v1",
+  "parent_standard_id": "five-datasets-20261113-v1",
+  "parent_standard_sha256": "66c050b7c6d705853f10bc437e6ace1707a9b46d43b6bdb7159724045045b756",
+  "selection": "Minimum SHA256(profile_id + NUL + identity) within each fixed stratum; retain parent order. MMLU one/subject; HLE two/track-modality; Frontier two/track; SWE one/task in four repositories; Terminal two single-request and two paired-request tasks.",
+  "solver_concurrency": 32,
+  "judge_concurrency": 16,
+  "max_tokens": {
+    "mmlu": 4096,
+    "hle": 6144,
+    "frontier": 4096,
+    "swe": 2048,
+    "terminal": 2048
+  },
+  "judge_max_tokens": 2048,
+  "target_wall_seconds": 1800,
+  "datasets": {
+    "mmlu": {
+      "tasks": 14,
+      "case_ids": [
+        "mmlu-pro-03470",
+        "mmlu-pro-00621",
+        "mmlu-pro-04435",
+        "mmlu-pro-10672",
+        "mmlu-pro-07151",
+        "mmlu-pro-11908",
+        "mmlu-pro-06439",
+        "mmlu-pro-04705",
+        "mmlu-pro-01802",
+        "mmlu-pro-07985",
+        "mmlu-pro-05271",
+        "mmlu-pro-11030",
+        "mmlu-pro-09516",
+        "mmlu-pro-02126"
+      ]
+    },
+    "hle": {
+      "tasks": 8,
+      "case_ids": [
+        "gold-66ff63baefbb8fab439cda6d",
+        "gold-671df0f391a438f6811f5133",
+        "gold-6720c0cd083a628a849fcb51",
+        "gold-676ec0aec55ebb76b35c2acb",
+        "revision-670d85d1a2a7f62c1a339bc7",
+        "revision-6718bf9c58bc11dea7f3be13",
+        "revision-6722c4f1d60ad77b5374fdd2",
+        "revision-67249dc1d8246a7af6d5500d"
+      ]
+    },
+    "frontier": {
+      "tasks": 4,
+      "case_ids": [
+        "olympiad-0026",
+        "olympiad-0085",
+        "research-0016",
+        "research-0054"
+      ]
+    },
+    "swe": {
+      "tasks": 4,
+      "case_ids": [
+        "swe-trace-06-0",
+        "swe-trace-06-1",
+        "swe-trace-18-0",
+        "swe-trace-18-1",
+        "swe-trace-23-0",
+        "swe-trace-23-1",
+        "swe-trace-31-0",
+        "swe-trace-31-1"
+      ]
+    },
+    "terminal": {
+      "tasks": 4,
+      "case_ids": [
+        "terminal-trace-00-0",
+        "terminal-trace-00-1",
+        "terminal-trace-09-0",
+        "terminal-trace-22-0",
+        "terminal-trace-22-1",
+        "terminal-trace-25-0"
+      ]
+    }
+  }
+}

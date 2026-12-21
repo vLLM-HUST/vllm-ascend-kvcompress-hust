@@ -1,52 +1,56 @@
-# Ascend host installation
+# Pinned HUST environment
 
-English | [简体中文](environment-installation.zh.md)
+English | [简体中文](environment-installation.zh.md) | [Documentation](../README.md)
 
-This guide applies to any supported Ascend machine. Personal paths and
-restart behavior belong in the ignored `AGENTS.dev.md`, when present. The
-[2026-09-27 installation record](../archive/development/environment-installation-20260927.md)
-preserves diagnosis from an older host.
+Run [set_env.sh](../../scripts/set_env.sh) from the repository root. Both B0 and B1 use the same persistent Python overlay at `../.envs/kvcompress-host`. Only `run` selects the activation mode. See [wheel installation](../usage/installation.md) for deployment without this checkout.
 
-## Host contract
+## Prerequisites
 
-The plugin wheel deliberately has no core `Requires-Dist`. Provision vLLM-HUST,
-vLLM-Ascend, Triton-Ascend, PyTorch, torch-npu, CANN, ATB, and the device driver
-as a mutually compatible stack before installing the plugin. The Extension
-Manager manifest records the supported host range. Match native extensions to
-the chosen Python ABI, and use the exact tested stack recorded with each
-[result](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md). An installed package version alone does not
-prove that its native module or kernels can run.
+Use [ascend-host.json](../../requirements/ascend-host.json) for exact versions, commits, wheel names and hashes. Prepare these inputs before installation.
 
-Use an isolated environment and choose model, cache, toolchain, and evidence
-locations appropriate to the machine. On an ephemeral workspace, keep the
-environment, model, compiler cache, and raw results on durable storage. The
-optional launcher accepts `KVCOMPRESS_HOST_ENV`, `KVCOMPRESS_CANN_ENV`,
-`KVCOMPRESS_ATB_ENV`, and `KVCOMPRESS_TRITON_SOURCE` for local paths.
-It clears inherited Python/CANN paths before sourcing the selected toolchain.
+- Linux aarch64 with glibc ≥ 2.34 and a persistent Python 3.11 base. Match `base` and the editable vLLM, vLLM-Ascend and Triton-Ascend checkouts in `sources`. The installer checks these repositories without building or resetting them.
+- CANN and ATB matching the lock. Keep CANN `share/info/asc-devkit/version.info`, ATB `latest/version.info`, the SDK's BishengIR compiler and optimizer, and the host vendor setup script. Provide the machine's device driver separately.
+- The A2 FLA wheel pinned under `fla` if the matching package is missing. Supply `--fla-wheel`, set `KVCOMPRESS_FLA_WHEEL`, or cache the exact file under `../.cache/fla-npu/`. The installer verifies the wheel SHA-256.
+
+## Install or reuse an overlay
 
 ```bash
-scripts/kvcompress_ascend_env.sh python - <<'PY'
-import torch, torch_npu, triton
-print(torch.__version__, torch_npu.__version__, triton.__version__)
-assert torch.npu.device_count() > 0
-device = torch.device("npu:0")
-assert torch.mm(torch.ones((32, 32), device=device),
-                torch.ones((32, 32), device=device)).sum().item() == 32768
-PY
+export KVCOMPRESS_BASE_PYTHON=/path/to/persistent/hust-base/bin/python
+FLA_FILE=$("$KVCOMPRESS_BASE_PYTHON" -c 'import json; print(json.load(open("requirements/ascend-host.json"))["fla"]["filename"])')
+scripts/set_env.sh install b1 \
+  --cann-env /path/to/Ascend/cann-9.1.0/set_env.sh \
+  --atb-env /path/to/Ascend/nnal/atb/set_env.sh \
+  --fla-wheel "/path/to/wheels/$FLA_FILE"
+scripts/set_env.sh check b1
 ```
 
-After the host stack is complete, install source without re-resolving its
-accelerator dependencies. Install a compatible Extension Manager separately
-before running the manifest lifecycle tests:
+Replace sample paths with actual files, retaining the locked wheel filename. Omit the SDK flags if the matching scripts are already under `../.envs/kvcompress-toolchain/Ascend`. Without `KVCOMPRESS_BASE_PYTHON` the [installer](../../scripts/env/install_b1.py) uses its current interpreter for a new target or the recorded base for an existing target.
+
+The venv inherits the base via `--system-site-packages`. Installation adds locked overlay packages and refreshes the editable plugin with `--no-deps --no-build-isolation`. Keep the base, SDK and source paths available. For another target, export `KVCOMPRESS_HOST_ENV` consistently or use `--prefix`. To reuse a matching overlay offline, pass `--seed-env /path/to/overlay` with a fresh target on the same base. Use `check b1` with the same flags to preflight the seed.
+
+TP auto-calibration uses the [calibration extra](../../pyproject.toml). If Accelerate is missing and its other dependencies are present, install it in the overlay.
 
 ```bash
-scripts/kvcompress_ascend_env.sh python -m pip install \
-  --no-deps --no-build-isolation -e .
-scripts/kvcompress_ascend_env.sh python -m pytest -q
-scripts/kvcompress_ascend_env.sh python tests/run_npu_kernel_smoke.py
+scripts/set_env.sh run b0 -- python -m pip install --no-deps 'accelerate>=1.10,<2'
 ```
 
-Confirm the host's native extension imports and run one model request before
-claiming service compatibility. Stop any periodic NPU activity before
-performance measurements, and use the service lifecycle specified by the
-applicable [benchmark protocol](../benchmark/README.md).
+## Validate before serving
+
+```bash
+scripts/set_env.sh check b1
+scripts/set_env.sh run b0 -- python -c 'import sys, triton, triton.backends.ascend; print(sys.executable, triton.__file__)'
+scripts/set_env.sh run b0 -- vllm-hust-ext extension validate org.vllm-hust.ascend-kvcompress
+```
+
+`check` validates versions, source locations and SDK identity without installing. Inspect `kvcompress-host.json` for the resolved paths, source revisions and tracked changes. Review `dependency-check.txt` for the full `pip check` report, including inherited gaps.
+
+If `triton.backends.ascend` is missing, inspect `triton.__file__`. Invoking the interpreter directly can select a generic Triton installation. The [launcher](../../scripts/env/ascend_env.sh) resets inherited paths, loads CANN/ATB with the PyTorch ABI and gives the locked Triton source priority. Overrides are `KVCOMPRESS_CANN_ENV`, `KVCOMPRESS_ATB_ENV`, `KVCOMPRESS_TRITON_SOURCE` and `KVCOMPRESS_HOST_VENDOR_ENV`.
+
+Only after confirming the driver and an idle allocated NPU, check native operators and run a kernel smoke test.
+
+```bash
+scripts/set_env.sh run b0 -- python -c 'import torch, torch_npu, vllm, vllm_ascend, fla_npu.ops.ascendc'
+scripts/set_env.sh run b0 -- python tests/run_npu_kernel_smoke.py
+```
+
+Continue with [activation](../usage/configuration.md) or [paired evaluation](../benchmark/README.md). Both benchmark arms use the same [fusion cache compatibility wrapper](../../scripts/env/benchmark_host.py).

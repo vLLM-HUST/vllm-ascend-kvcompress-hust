@@ -1,0 +1,39 @@
+{
+  "standard_id": "five-datasets-20261113-v1",
+  "host_prefix": "../../../.envs/kvcompress-host",
+  "model_path": "/path/to/Qwen3.5-35B-A3B",
+  "server_env": {
+    "ASCEND_RT_VISIBLE_DEVICES": "0,1"
+  },
+  "server_args": [
+    "--served-model-name",
+    "qwen35-eval",
+    "--port",
+    "18180",
+    "--tensor-parallel-size",
+    "2",
+    "--dtype",
+    "bfloat16",
+    "--block-size",
+    "128",
+    "--max-model-len",
+    "32768",
+    "--max-num-seqs",
+    "32",
+    "--no-enable-prefix-caching",
+    "--gpu-memory-utilization",
+    "0.85"
+  ],
+  "arms": {
+    "b0": {
+      "base_url": "http://127.0.0.1:18180",
+      "served_model": "qwen35-eval"
+    },
+    "b1": {
+      "base_url": "http://127.0.0.1:18180",
+      "served_model": "qwen35-eval",
+      "plugin_config": "../qwen3.5-35b-a3b-triattention.json"
+    }
+  },
+  "profile_id": "five-datasets-fast-v1"
+}

@@ -1,88 +1,32 @@
-# Qwen3.5-35B-A3B adaptation
+# Qwen3.5-35B-A3B hybrid caches
 
-English | [简体中文](qwen3.5-35b-a3b-adaptation.zh.md)
+English | [简体中文](qwen3.5-35b-a3b-adaptation.zh.md) | [Documentation](../README.md)
 
-Updated: 2026-10-17. Qwen3.5-35B-A3B BF16/TP=2 is a model cohort in the
-[Frontier protocol](../benchmark/frontier-benchmarking.md).
-The Qwen2.5 V4.6 matrix is [historical](../archive/benchmark/kv-compress-test-requirements.md).
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) combines full attention with Gated DeltaNet (GDN). The plugin handles full-attention KV while the host advances recurrent state using semantic lengths. The example uses BF16 and TP=2.
 
-## Frozen model identity
+## Model layout
 
-- Upstream: [`Qwen/Qwen3.5-35B-A3B`](https://huggingface.co/Qwen/Qwen3.5-35B-A3B), Apache-2.0.
-- Hugging Face revision: `712cf74392b05026a6db2bf213d343747d1f6d45`.
-- Obtain a local snapshot of the pinned revision in a model directory chosen
-  for the serving host.
-- Weight index total: 71,903,655,008 bytes in 14 safetensors shards.
-- Native context: 262,144 tokens.
+| Property | Implication |
+| --- | --- |
+| `qwen3_5_moe_text`, 40 decoder layers | Each group has three GDN layers followed by full attention. Only layers 3, 7, …, 39 have full-attention KV. |
+| 16 query heads, 2 KV heads | TP must divide the KV head count. At TP=2 each rank owns one KV head per layer. |
+| 256 dimensions per head, 64 rotary | TriAttention uses a trigonometric term for 64 dimensions and a content dot product for the remaining 192. |
+| MoE with gated projections | Calibrate on the real model. AoH excludes gate rows when classifying heads. |
 
-The [historical model manifest](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/evidence/qwen3.5-35b-a3b-model-manifest.json)
-records the earlier 59d61f3c revision; do not use it as the hash receipt for
-the current 712cf743 revision.
+## Three alignment units
 
-If the Hugging Face endpoint is unavailable, an official Qwen mirror can
-provide the snapshot, provided its revision and file hashes match. Model
-configuration and the complete weight index must be present before testing;
-partial `.safetensors` files are not accepted.
+The [host checks](../../src/vllm_ascend_kvcompress/host/contracts.py) require one full-attention group and allow recurrent groups for supported Qwen3.5 text/MoE hybrids. Supported `mamba_cache_mode` values are `none` and `align`.
 
-## Architecture facts that affect compression
+- The attention kernel uses 128-token blocks.
+- The full-attention manager can report logical pages of 128, 1,152 or 2,048 tokens. A page expands to 1, 9 or 16 kernel blocks respectively.
+- The scheduler aligns across cache groups using the least common multiple of manager page sizes. TriAttention's budget must align to the full-attention page, even when scheduler alignment is larger.
 
-| Field | Value | Adaptation consequence |
-| --- | ---: | --- |
-| Text model type | `qwen3_5_moe_text` | Explicitly allowlisted |
-| Total / active parameters | 35B / 3B | BF16 serving requires more than one 910B2 |
-| Decoder layers | 40 | Hybrid layout validation is required |
-| Layer pattern | 10 × (3 Gated-DeltaNet + 1 full attention) | Only layers 3, 7, …, 39 own compressible KV |
-| Query / KV heads | 16 / 2 | TP=2 produces one local KV head per rank |
-| Head / rotary dimensions | 256 / 64 | Add content scoring for 192 non-rotated dimensions |
-| Experts | 256, top-8 + shared expert | Calibration must load the MoE model, not a dense proxy |
-| RoPE theta | 10,000,000 | Exact per-layer frequencies are stored in calibration |
+Check `attention_logical_block_size` and `scheduler_alignment` in the scheduler binding log. The [example budget](../usage/configuration.md) assumes 1,152-token pages. Derive the layout from the running host.
 
-The model thinks by default. Quality runners should either apply the tokenizer's
-non-thinking template (`enable_thinking=false`) or freeze an explicit reasoning
-budget; mixing the two modes invalidates a B0/B1 comparison.
+## Method-specific behavior
 
-## Runtime adaptation
+[TriAttention](ascend-adaptation-vs-triattention-vllm.md) changes the full-attention table, lengths and write slots on commit. With stride 2, five of the ten full-attention layers are scored and all ten are copied. [AoH](methods.md#aoh-dynamic-window) instead manages pages per head during attention. With the default classification each layer has one global and one local KV head. Both paths preserve semantic positions for RoPE and GDN.
 
-The plugin accepts exactly one full-attention KV group plus optional Mamba/GDN
-groups for Qwen3.5, with `mamba_cache_mode=none` or `align`. Scheduler and worker
-commits change only the full-attention block table. Slot positions and attention
-lengths use the compacted physical view, while semantic RoPE positions and GDN
-state progression remain unchanged. The `align` path and prefix-cache copy-on-
-write commit passed a bounded TP=2/eager NPU smoke, not a full workload.
+For legacy GDN operators with the `int[]` metadata ABI, `VLLM_ASCEND_KVCOMPRESS_QWEN_GDN_LIST_COMPAT=1` opts into the [compatibility bridge](../../src/vllm_ascend_kvcompress/host/compat.py). Operators with the `Tensor?` ABI keep their original path. Check [environment filtering](../usage/configuration.md) when using the source launcher.
 
-Ascend retains 128-token dense K/V kernel blocks. For this hybrid family,
-the host can promote the attention manager page to 1,152 or 2,048 tokens;
-the 0.9.0 release host reported 1,152. The plugin verifies the reported
-scheduler alignment against the cache-manager LCM and expands each
-attention page into 9 or 16 kernel blocks. `kv_budget` must be divisible
-by the active attention page, but not by the cross-group alignment.
-
-The old `int[]` GDN ABI bridge is opt-in and schema-gated. Historical
-host ABI failures and the 2026-09-27 performance pairs are retained in the
-[0.9 campaign](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/frontier-benchmarking-0.9.md).
-
-Partial-RoPE calibration captures normalized query heads before rotation. The
-64 rotated dimensions use TriAttention's trigonometric future-position score;
-the 192 pass-through dimensions add their calibrated direct Q·K contribution.
-The plugin's fused paged-key scorer now handles both terms for this model;
-its historical 32,768-token single-layer NPU microbenchmark improved 10.08×.
-That isolated speedup did not imply an end-to-end SWE speedup. With TP=2, each
-rank scores its local KV head. The implementation batches all sampled
-layer scores into one all-reduce maximum, producing the same token selection
-on both ranks while reducing synchronization overhead. The dated
-[optimization record](../optimization/triattention-tp-score-batching-20261017.md)
-contains the implementation and service measurements.
-
-V3 selection protects the first 128 and most recent 512 tokens, splits the
-middle into eight segments, and assigns an exact proportional eviction quota
-to every segment. The checked-in Qwen3.5 example samples five of the ten
-full-attention layers (`score_layer_stride=2`) while materializing all ten
-target layers. Its 2,048-token requested-output guard and 4,608-token
-physical budget are workload-specific choices.
-
-## Calibration and validation
-
-Use the [calibration guide](../development/calibration-artifacts.md) and choose
-the relevant protocol from the [benchmark index](../benchmark/README.md). The
-older eager launch commands, 2026-09-20 quality matrix, and 2026-09-27
-diagnostics are preserved in the [historical adaptation record](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/archive/results/qwen3.5-20260920-adaptation-results.md).
+For reproduction record the exact local revision and file hashes. The [historical model manifest](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/evidence/qwen3.5-35b-a3b-model-manifest.json) covers revision `59d61f3c` only. It cannot verify the later snapshot `712cf74392b05026a6db2bf213d343747d1f6d45`. Follow the selected [evaluation](../benchmark/README.md) for tokenizer, thinking mode and generation limits.

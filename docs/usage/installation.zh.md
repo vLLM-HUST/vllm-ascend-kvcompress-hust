@@ -1,47 +1,28 @@
 # 安装与兼容性
 
-[English](installation.md) | 简体中文 | [用户指南](README.zh.md)
+[English](installation.md) | 简体中文 | [使用指南](README.zh.md)
 
-## 前置条件
+以下两种安装方式任选其一。先准备昇腾宿主、驱动与模型文件。Qwen3.5-35B-A3B BF16 示例使用两张匹配的 NPU。
 
-准备 CANN、ATB、torch-npu、Triton-Ascend、vLLM-HUST 与
-vLLM-Ascend-HUST 相互匹配的 Ascend 宿主栈，并将其作为整体部署。
-本仓库所述的匹配源码版本线为 vLLM-HUST `>=0.29.1.post1.dev0,<0.30`、
-vLLM-Ascend-HUST `>=0.25.1rc2.dev0,<0.26`，配合
-Triton-Ascend 3.6。精确的旧版 Frontier 源码组合另有窄范围例外；
-不能推及任意旧版或新版宿主。详见[兼容性表](../../README.zh.md#兼容范围)和
-[环境说明](../development/environment-installation.zh.md)。
+## 从源码开发
 
-Python 需为 `>=3.10,<3.15`。Qwen3.5-35B-A3B 的 BF16 部署需要两张
-Ascend NPU，以及足以容纳模型和 KV cache 的显存。服务账号必须能读取模型与
-tokenizer。安装前检查宿主：
+从仓库根目录按[环境指南](../development/environment-installation.zh.md)安装。脚本在已构建的 HUST 基座上创建独立环境，安装 Manager 与可编辑的当前插件，并核对[宿主锁文件](../../requirements/ascend-host.json)。准备阶段可用 `scripts/set_env.sh run b0 -- COMMAND` 在插件关闭时执行命令。此路径无需再安装发布包。
+
+## 安装已发布的 wheel
+
+在宿主 Python 环境中安装兼容的 Extension Manager（`>=0.3,<0.4`）。将 `MANAGER_WHEEL` 指向可信来源的本地 wheel，例如[锁定版本的发布包](https://github.com/vLLM-HUST/extension-manager/releases/tag/v0.3.0)。将 `KVCOMPRESS_PLUGIN_VERSION` 设为与宿主匹配的已发布版本。插件 wheel 依赖宿主提供硬件软件栈。
 
 ```bash
-python -m pip show vllm vllm-ascend torch torch-npu triton-ascend
-python -m pip check
-npu-smi info
+python -m pip install "$MANAGER_WHEEL"
+python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION:?}"
 ```
 
-Qwen3.5 的 Gated-DeltaNet 路径还会导入 `fla_npu`。请安装所用
-vLLM-Ascend-HUST 宿主版本固定、与 NPU 架构匹配的 FLA NPU 产物；
-其导入名并不对应 PyPI 上独立的 `fla-npu` 包。在服务环境中运行
-`python -c 'import fla_npu.ops.ascendc'` 检查。
+## 检查安装
 
-## 安装 Manager 和插件
-
-从认可的软件源或[源码仓库](https://github.com/vLLM-HUST/extension-manager)
-将 Extension Manager `>=0.3,<0.4` 安装到与宿主**相同的 Python 环境**。
-将 `KVCOMPRESS_PLUGIN_VERSION` 设为与宿主兼容的已发布版本，然后安装，
-不重新解析硬件栈：
+在选定的环境中执行。源码环境可在命令前加 `scripts/set_env.sh run b0 --`。
 
 ```bash
-python -m pip install --no-deps "vllm-ascend-kvcompress-hust==${KVCOMPRESS_PLUGIN_VERSION}"
 vllm-hust-ext extension validate org.vllm-hust.ascend-kvcompress
 ```
 
-`validate` 检查已安装扩展的 manifest。完成配置和启用后再运行更严格的
-`extension check`。若出现版本错误，应先安装匹配的宿主栈，不能仅跳过检查。
-源码可编辑安装需先准备宿主环境，再在仓库内执行
-`python -m pip install --no-deps -e .`。
-
-下一步是[配置](configuration.zh.md)。
+[清单](../../src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json)声明发现入口和宿主约束。`validate` 检查清单，启动时还会检查宿主内部接口、模型布局与缓存。多卡 TriAttention 校准需按[环境指南](../development/environment-installation.zh.md)准备 `calibration` 额外依赖。下一步是[配置](configuration.zh.md)。

@@ -1,44 +1,37 @@
 # 打包与发布
 
-[English](packaging-and-release.md) | 简体中文
+[English](packaging-and-release.md) | 简体中文 | [文档导航](../README.zh.md)
 
-本流程适用于各次候选发布。从 `pyproject.toml` 读取发行版本，上传前检查
-软件包索引，并复核候选版本的[结果证据](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.zh.md)。
-[0.9 历史发布配方与证据](../archive/development/packaging-and-release-0.9.zh.md)
-仅供复核，后续版本不得沿用其中固定的文件名。
+## 软件包契约
 
-## 包契约
+核对 [pyproject.toml](../../pyproject.toml)、[导入包](../../src/vllm_ascend_kvcompress/__init__.py)与[扩展清单](../../src/vllm_ascend_kvcompress/manifests/vllm-hust-extension-v0.3.json)中的插件版本一致。清单的 `0.3-experimental` 标识 schema。
 
-发行名为 `vllm-ascend-kvcompress-hust`，导入包为
-`vllm_ascend_kvcompress`，稳定 Extension Manager ID 为
-`org.vllm-hust.ascend-kvcompress`。`pyproject.toml`、
-`src/vllm_ascend_kvcompress/__init__.py` 与 manifest 中的插件版本必须相同。
-清单文件名 `manifests/vllm-hust-extension-v0.3.json` 中的 `0.3` 是 schema
-版本，不是插件版本。匹配的加速宿主另行部署，因此 wheel 核心依赖保持为空；
-可选 manager extra 面向 Extension Manager 0.3。
+| 接口 | 标识 |
+| --- | --- |
+| 发行包 | `vllm-ascend-kvcompress-hust` |
+| Python 导入包 | `vllm_ascend_kvcompress` |
+| Extension Manager | `org.vllm-hust.ascend-kvcompress` |
+| 通用插件 | `ascend_kvcompress` |
+| 校准 CLI | `vllm-ascend-kvcompress-calibrate` |
 
-## 候选检查
+## 构建独立候选包
 
-准备候选版本时，冻结精确宿主、CANN/PyTorch 栈、模型 revision、校准
-SHA-256、负载文件哈希、配置和源码 revision。完成 CPU/NPU 正确性测试、隔离
-wheel 安装、manager 的发现／配置／启用／检查／禁用／忘记生命周期，以及声明的
-服务测试。根据发布声明从[测试规程索引](../benchmark/README.zh.md)
-选定所需规程，并在测量前记录验收指标。保留所有退化、
-原始报告和服务日志，存于临时构建目录之外的持久存储。
-
-验证完成后，从干净候选工作树构建：
+在干净的候选工作树中，使用包含 uv 和 Twine 的打包环境。输出到新目录，避免混入旧构建产物。
 
 ```bash
-uv build --no-sources --out-dir dist
-python -m twine check dist/*.whl dist/*.tar.gz
-python scripts/kvcompress_leaderboard.py --check
+mkdir -p dist
+BUILD_DIR=$(mktemp -d dist/candidate.XXXXXXXX) || exit 1
+uv build --no-sources --out-dir "$BUILD_DIR"
+python -m twine check "$BUILD_DIR"/*.whl "$BUILD_DIR"/*.tar.gz
+python -m zipfile -l "$BUILD_DIR"/*.whl
+tar -tzf "$BUILD_DIR"/*.tar.gz
+sha256sum "$BUILD_DIR"/*.whl "$BUILD_DIR"/*.tar.gz
 ```
 
-检查精确的 wheel/sdist，确认清单、入口点、`LICENSE`、`NOTICE` 齐全，
-且不含模型权重、`.pt` 校准文件、原始 prompt、日志或 `dev/`。记录哈希，并在
-匹配宿主中不加源码 `PYTHONPATH`、使用 `--no-deps` 安装 wheel。包索引不允许
-覆盖已上传版本；后续代码变化需升版并重新测试。
+按[分发边界](ownership-and-licensing.zh.md)检查实际归档内容。核验入口点、清单、`LICENSE`、`NOTICE` 和第三方许可声明。排查本地文档、原始输入、权重、校准文件、日志、凭据及 `dev/`。sdist 会递归包含匹配的文档，若声明支持从 sdist 执行某个流程，还需核对所需数据文件齐全。
 
-只有明确授权的发布任务才能提交、推送、上传和验证正式 PyPI。Git 作者身份
-按维护者指令设置，并遵循[提交规范](git-commit.zh.md)。PyPI token 不得出现在
-命令行参数、日志、仓库文件或提交中。
+## 验证与发布
+
+1. 在独立的匹配宿主中用 `--no-deps` 安装该 wheel，移除 `PYTHONPATH` 中的源码路径。验证插件发现、[启用与回退](../usage/configuration.zh.md)，覆盖 Manager 校验、配置、启用、检查、禁用及清除配置。
+2. 完成[贡献检查](../../CONTRIBUTING.zh.md)、NPU 数值冒烟和声明的服务场景。固定源码与宿主提交、设备布局、模型、方法产物哈希和负载设置。提前选定[评测规程](../benchmark/README.zh.md)与验收指标。按[证据规则](../usage/benchmark-originals.zh.md)保留失败和退化。
+3. 在包索引核对精确版本。禁止覆盖已发布版本。改动后重新构建和验证。按[提交规范](git-commit.zh.md)在授权范围内提交、推送和发布。命令行参数、日志及仓库文件中不得出现令牌。

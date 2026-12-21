@@ -2,8 +2,7 @@
 
 [English](benchmarking.md) | 简体中文
 
-> **历史归档。** 本 V4.6 衍生规程不再是后续版本的发布门槛；新测量请从
-> [测试规程索引](../../benchmark/README.zh.md)选择规程。
+> **历史归档。** 本 V4.6 衍生规程不再是后续版本的发布门槛。
 
 从 HUST V4.6 交付方案提取的项目专项规范见
 [KV 压缩测试要求](kv-compress-test-requirements.zh.md)，其优先级高于下述简要流程。

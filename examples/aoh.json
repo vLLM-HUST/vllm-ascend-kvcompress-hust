@@ -1,0 +1,12 @@
+{
+  "provider": "ascend_kvcompress",
+  "method": "aoh",
+  "method_config": {
+    "implementation": "triton",
+    "balance_tp": true,
+    "table_dir": "dev/aoh-qwen35",
+    "prefix_tokens": 128,
+    "min_window_tokens": 512,
+    "window_ratio": 0.1
+  }
+}

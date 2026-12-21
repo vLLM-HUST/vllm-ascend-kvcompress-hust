@@ -1,20 +1,13 @@
-# Benchmark protocols
+# Choose an evaluation
 
-English | [简体中文](README.zh.md) | [Documentation map](../README.md)
+English | [简体中文](README.zh.md) | [Documentation](../README.md)
 
-Choose a protocol for the **specific claim and workload** before measuring.
-A service throughput claim, a model quality claim, and a kernel latency claim
-may need different tests. Multiple protocols may apply to one change.
-Record the protocol revision, model and host identities, workload, configuration,
-measurement window, primary metrics, and limitations with the result. Compare
-baseline and candidate under the chosen protocol's rules; do not combine
-results from different cohorts as if they were one pair.
+B0 runs the host with the plugin off. B1 enables the plugin on the same host. Keep model weights, device mapping, serving arguments, inputs and generation settings fixed within the pair. Use the [pinned environment](../development/environment-installation.md).
 
-| Protocol | Scope |
-| --- | --- |
-| [Frontier SWE and AgentX](frontier-benchmarking.md) | Qwen3.5-35B-A3B BF16, TP=2, Ascend 910B2 service comparisons |
+| Goal | Procedure | Service management |
+| --- | --- | --- |
+| Check the standard MMLU-Pro path | [Standard](pujiang-standard.md) `--scope quick`, 200 questions | Start each arm yourself |
+| Run the frozen five-dataset campaign | [Standard](pujiang-standard.md) `--scope full`, 672 solver requests per arm | Start each arm and an uncompressed judge service |
+| Compare changes during development | [Custom](custom.md) `five-datasets-fast-v1`, 40 mixed solver requests per arm | The runner starts and stops all three services |
 
-Superseded procedures belong in the [benchmark archive](../archive/benchmark/).
-Dated measurements and their exact protocol are linked from
-[results](https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/README.md) and [optimization records](../optimization/README.md).
-Add a new protocol here when a new workload or acceptance requirement needs one.
+Keep inputs and plans in `../.benchmarks/` and use a fresh directory under `../.benchmarks/results/` for each run. Retain failures, regressions, timeouts and unresolved grades. Check [method execution](../usage/serving.md) separately. Preserve official results according to [benchmark originals](../usage/benchmark-originals.md).
